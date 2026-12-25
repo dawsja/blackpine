@@ -1,6 +1,6 @@
 import * as T from 'three'
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js'
-import {canvas} from './mesh.js'
+import {canvas,Kit} from './mesh.js'
 import {brighten,fieldArm,takeEdge} from './arms-rig.js'
 import {wear} from './textures/wear.js'
 import {rng} from './land.js'
@@ -24,8 +24,16 @@ const looks={
   daypack:{cloth:'#5d676d',tape:'#2f4966',dark:'#1d2327',thread:'#9fb0bd',shell:0x2c4461},
   assault:{cloth:'#8b7a59',tape:'#6a5a3f',dark:'#33291b',thread:'#cbb78c',shell:0x7a6545},
   ruck:{cloth:'#6b705a',tape:'#454d35',dark:'#23271b',thread:'#a4a983',shell:0x4a5236},
-  box:{cloth:'#96734a',tape:'#6b4e30',dark:'#2c1f12',thread:'#d9bd8a',shell:0x5d6046}
+  box:{cloth:'#96734a',tape:'#6b4e30',dark:'#2c1f12',thread:'#d9bd8a',shell:0x5d6046},
+  woodCrate:{cloth:'#a58157',shell:0x694b32,rib:0x93734b,rough:.89,stamp:'N.W.   /   TIMBER   •   07'},
+  metalBox:{cloth:'#9e3525',shell:0x63271c,rib:0xb54430,rough:.58,stamp:'NO. 36    •    STEEL'},
+  woodDrawer:{cloth:'#805031',shell:0x53341f,rib:0x945f39,rough:.77,stamp:''},
+  medTray:{cloth:'#c8d4be',shell:0x798f82,rib:0xdae1cb,rough:.48,stamp:'FIRST AID'},
+  fridgeShelf:{cloth:'#c8d6dd',shell:0x82959d,rib:0xb2c4cb,rough:.37,stamp:'COLD STORAGE'},
+  tacLocker:{cloth:'#505744',shell:0x303629,rib:0x606750,rough:.69,stamp:'B.P.   /   Q.M.     •     34–72'},
+  trunkMat:{cloth:'#484745',shell:0x272724,rib:0x343534,rough:.96,stamp:''}
 }
+const bed=-.009,rim=.009
 const isCell=p=>p.area==='bag'||p.area==='stash'
 const isGun=p=>p.area==='gun'||p.area==='rack'
 // The pistol and locker weapons sit over their labels. Long guns on the
@@ -39,6 +47,14 @@ function halfWidth(plan,y){
 // Cloth is quilted: places sink in, the seams between them stand up.
 function relief(plan,x,y){
   const wood=plan.kind==='box',side=min(halfWidth(plan,y)-abs(x),plan.h/2-abs(y))
+  if(plan.interior){
+    // A rolled perimeter falls away into the tray. The name plate sits
+    // on a wider rear flange, clear of the hinge and the first partition.
+    const top=plan.h/2-y,inside=min(side,top-.043)
+    const lip=rim-.006*(1-smooth(0,.004,side))
+    const well=smooth(.0105,.017,inside)
+    return lip*(1-well)+bed*well
+  }
   let z=wood?0:.0022*sin(x*17+1)*cos(y*13+.6)+.0011*sin(x*41-y*23)-.007*(1-smooth(0,.017,side))
   for(const p of plan.places){
     if(p.area==='sort'||p.area==='log'||p.area==='title'||p.area==='worn')continue
@@ -48,7 +64,7 @@ function relief(plan,x,y){
   return z
 }
 function sheet(plan){
-  const nx=132,ny=round(nx*plan.h/plan.w),pos=[],uv=[],tile=[],idx=[]
+  const nx=plan.interior?192:132,ny=round(nx*plan.h/plan.w),pos=[],uv=[],tile=[],idx=[]
   for(let j=0;j<=ny;j++){
     const y=(j/ny-.5)*plan.h,hw=halfWidth(plan,y)
     for(let i=0;i<=nx;i++){
@@ -64,9 +80,213 @@ function sheet(plan){
   g.setIndex(idx);g.computeVertexNormals()
   return g
 }
+// A single worn finish under the contents. Coordinates below are texture
+// pixels, with the same scale for a little medicine chest and a freight box.
+function paintTray(plan,look,W,H,k){
+  const {kind}=plan,wood=kind==='woodCrate'||kind==='woodDrawer',pale=kind==='fridgeShelf'||kind==='medTray'
+  const steel=kind==='metalBox'||kind==='tacLocker'
+  const left=round(k*.015),top=round(k*.058),width=W-left*2,height=H-top-left
+  return canvas(W,H,c=>{
+    const r=rng(743+kind.charCodeAt(2)*9+H)
+    const rect=(x,y,w,h,color)=>{c.fillStyle=color;c.fillRect(x,y,w,h)}
+    const line=(x,y,a,b,col,d=1)=>{
+      c.strokeStyle=col;c.lineWidth=d;c.beginPath();c.moveTo(x,y);c.lineTo(a,b);c.stroke()
+    }
+    const oval=(x,y,w,h,color,angle=0)=>{
+      c.fillStyle=color;c.beginPath();c.ellipse(x,y,w,h,angle,0,tau);c.fill()
+    }
+    const fade=(x,y,w,h,col)=>{
+      c.save();c.translate(x,y);c.scale(w,h)
+      const g=c.createRadialGradient(0,0,0,0,0,1);g.addColorStop(0,col);g.addColorStop(1,'#0000')
+      rect(-1,-1,2,2,g);c.restore()
+    }
+    const edge=(x,y,w,h,depth,strength)=>{
+      for(const [u,v,dx,dy] of [[x,y,depth,0],[x+w,y,-depth,0],[x,y,0,depth*1.6],[x,y+h,0,-depth*.65]]){
+        const g=c.createLinearGradient(u,v,u+dx,v+dy)
+        g.addColorStop(0,strength);g.addColorStop(.4,'#0e0b0929');g.addColorStop(1,'#0000')
+        rect(x,y,w,h,g)
+      }
+    }
+    rect(0,0,W,H,look.cloth)
+    if(wood){
+      // Earlywood bands bend around knots. Saw kerfs run across the grain.
+      for(let y=0;y<H;y+=158){
+        rect(0,y,W,158,r()>.5?'#44270929':'#ffedb524')
+        const knot=(.08+r()*.84)*W,v=y+42+r()*70
+        for(let i=0;i<120;i++){
+          const a=y+r()*158,b=(r()-.5)*17
+          c.beginPath()
+          for(let x=0;x<=W+12;x+=12){
+            const d=Math.exp(-(((x-knot)/73)**2+((a-v)/37)**2))
+            c.lineTo(x,a+sin(x/124+a*.05)*b*.41+Math.sign(a-v)*d*15+r()*1.3)
+          }
+          c.lineWidth=.5+r()*3.5;c.strokeStyle=r()>.45?'#30170328':'#ffefc22d';c.stroke()
+        }
+        for(let i=6;i>0;i--)oval(knot,v,i*5.6,i*1.82,i%2?'#3017069c':'#b2885a91',-.06)
+        for(let i=0;i<160;i++){
+          const x=W*r(),a=y+r()*155
+          line(x,a,x-7,a+20*r(),'#2b150b1f',r()*2)
+        }
+        rect(0,y,W,6,'#211409ad');rect(0,y+6,W,3,'#ffe2a669')
+      }
+    }
+    c.save();c.beginPath();c.roundRect(left,top,width,height,10);c.clip()
+    if(kind==='woodDrawer'){
+      rect(left+9,top+8,width-18,height-17,'#cfb786')
+      // A curling edge and the outline of an old mug in the liner.
+      for(let i=0;i<6;i++){
+        c.strokeStyle='#754b2610';c.lineWidth=2+r()*5;c.beginPath();c.arc(342,top+185,111+r()*9,.4,5.6);c.stroke()
+      }
+      for(let j=0;j<3;j++){
+        const x=159+j*57,y=H-137+r()*5
+        for(let i=0;i<4;i++)line(x+i*10,y,x+i*10+4,y-32+r()*8,'#3c372b95',2)
+        line(x-6,y-3,x+41,y-24,'#39342d99',2)
+      }
+      const g=c.createLinearGradient(left,H-left-72,left+74,H-left)
+      g.addColorStop(0,'#3a2715');g.addColorStop(.4,'#fff1c5');g.addColorStop(1,'#83663c')
+      c.fillStyle=g;c.beginPath();c.moveTo(left,H-left-84);c.lineTo(left+89,H-left);c.lineTo(left,H-left);c.fill()
+    }else if(kind==='fridgeShelf'){
+      rect(left,top,width,height,'#a1baca')
+      for(let x=left+12;x<W-left;x+=29){
+        rect(x+3,top,6,height,'#35495c44');rect(x,top,6,height,'#728b99');rect(x,top,3,height,'#eefaff')
+      }
+      for(let i=0;i<510;i++){
+        const x=W*r(),y=H*r(),s=1+r()**4*8
+        oval(x,y,s,s*1.1,'#38526947');oval(x,y+s*.24,s*.87,s*.75,'#c8ebf955')
+        oval(x-s*.32,y-s*.35,s*.33,s*.25,'#f9ffffdf')
+      }
+      for(let i=0;i<55;i++)fade(r()*W,r()>.5?top:H-left,40+80*r(),50+145*r(),'#f4fbffb3')
+    }else if(kind==='medTray'){
+      rect(left,top,width,height,'#d3ded4')
+      const x=W*.5,y=H-157
+      rect(x-20,y-67,40,134,'#af392f96');rect(x-67,y-20,47,40,'#af392f96');rect(x+20,y-20,47,40,'#af392f96')
+    }else if(kind==='metalBox'){
+      rect(left,top,width,height,'#2d130e30')
+      for(let i=0;i<90;i++){
+        const x=r()*W,y=r()*H
+        fade(x,y,18+r()*100,6+r()*75,'#241e126d')
+        oval(x,y,1+r()*12,1+r()*6,'#251d1444',r()*PI)
+      }
+    }else if(kind==='tacLocker'){
+      rect(left,top,width,height,'#363d32')
+      rect(left,top,width,.058*k,'#737569')
+      for(let i=0;i<9500;i++)oval(left+r()*width,top+r()*.057*k,1+r()*3,1+r()*3,i%2?'#0003':'#d9d6bc20')
+      for(const p of plan.places.filter(isGun))for(const d of [-1,1]){
+        const u=W/2+k*(p.x+d*p.w*.29)
+        rect(u-16,top,32,.057*k,'#171b1899')
+        for(let y=top;y<top+.057*k;y+=4)rect(u-15,y,30,2,'#98967a5c')
+        for(let y=top;y<top+.057*k;y+=10)rect(u-12,y,2,5,'#ded1aa88')
+      }
+      for(let y=H-166;y<H-70;y+=24)for(let i=0;i<columns;i++){
+        const x=99+i*.061*k
+        rect(x,y,119,13,'#1d201a');rect(x,y-5,119,7,'#6b705b');rect(x,y+12,119,2,'#8a8974')
+      }
+    }else if(kind==='trunkMat'){
+      for(let x=0;x<W;x+=14){
+        rect(x,top,7,height,'#1e1d1c9a');rect(x+6,top,3,height,'#b2aba540')
+      }
+      for(const [radius,col,d] of [[351,'#221f1daf',29],[328,'#aba49d4f',6],[365,'#b6ac9c60',3]]){
+        c.strokeStyle=col;c.lineWidth=d;c.beginPath();c.arc(W*.57,H+84,radius,PI,tau);c.stroke()
+      }
+    }
+    // Contact darkening from the walls and the raised dividers.
+    for(const p of plan.places)if(isGun(p)||isCell(p)){
+      const x=W/2+(p.x-p.w/2)*k,y=H/2-(p.y+p.h/2)*k
+      edge(x-5,y-5,p.w*k+10,p.h*k+10,steel?32:22,pale?'#37485668':'#190e09aa')
+    }
+    edge(left,top,width,height,68,pale?'#22303da8':'#110b07f3')
+    for(let i=0;i<360;i++){
+      const x=r()>.5?left+width*r():left+(r()>.5?width-1:1)+(r()-.5)*60
+      const y=r()>.5?top+height*r():H-left-r()*45
+      oval(x,y,.8+r()**3*(wood?12:5),1+r()*2,i%3?'#20160a46':'#ffebbc80',r()*PI)
+    }
+    c.restore()
+    edge(0,0,W,H,15,'#100a08bf')
+    // Through-paint chips favour exposed edges. The lower edge catches light.
+    for(let i=0;i<(steel?1250:410);i++){
+      const x=r()*W,y=i%3?r()*H:(i%2?12:H-12)+r()*18
+      if(x>left&&x<W-left&&y>top&&y<H-left&&r()<.76)continue
+      const len=r()**4*29,d=1+r()*3.3
+      line(x,y+2,x+len,y-d+2,wood?'#fae1aa77':'#e8e7d991',d)
+      line(x,y,x+len,y-d,wood?'#31211371':'#30241d9c',d)
+    }
+    for(let i=0;i<18500;i++){
+      rect(r()*W,r()*H,1+r()*4,1+r()*2,i%2?'#0808051b':'#fff8de18')
+    }
+    const pull=plan.places.find(p=>p.area==='takeAll'),x=W/2+pull.x*k,y=H/2-pull.y*k,w=pull.w*k,h=pull.h*k
+    rect(x-w/2+3,y-h/2+6,w,h,'#120e0bb0');rect(x-w/2,y-h/2,w,h,'#e3b667')
+    for(let i=0;i<500;i++)rect(x-w/2+r()*(w-8),y-h/2+r()*h,6,1.8,i%2?'#62381430':'#ffe9b450')
+    for(const s of [-1,1])for(let i=-4;i<=4;i++)rect(x+s*(w/2-12),y+i*9,3,6,'#654628ac')
+    c.textAlign='center';c.textBaseline='middle';c.fillStyle='#211e16';c.font='700 55px '+type
+    c.fillText('TAKE ALL',x,y+3,w-42)
+    c.fillStyle=pale?'#2f443cba':'#f3ddbcb0';c.font='600 24px '+type
+    c.fillText(look.stamp,W/2,H-21)
+  })
+}
+// The flanges, folded seams and fasteners are solids. Bake each finish into
+// one batch, including the raised dividers, so the wells cost no extra draws.
+function hardware(plan,look){
+  const {kind}=plan,w=plan.w/2,h=plan.h/2
+  const wood=kind==='woodCrate'||kind==='woodDrawer',rubber=kind==='trunkMat',wire=kind==='fridgeShelf'
+  const steel=kind==='tacLocker'||kind==='metalBox',chrome=wire?0xb6cace:wood?0x615042:0x83827a
+  const k=new Kit({
+    metal:new T.MeshStandardMaterial({vertexColors:true,roughness:.46,metalness:.48}),
+    trim:new T.MeshStandardMaterial({vertexColors:true,roughness:look.rough,metalness:steel?.22:0})
+  })
+  // A dark outer shell seen in profile as the tray lifts.
+  k.block(look.shell,0,0,bed-.004,plan.w-.004,plan.h-.004,.005,.002,'trim')
+  const rib=(x,y,width,height)=>{
+    const horizontal=width>height
+    if(wire){
+      k.tube(chrome,x,y,bed+.003,horizontal?.0017:.001,max(width,height),horizontal?'s':'y',10)
+    }else{
+      k.block(look.rib,x,y,bed+.003,width,height,.0075,.0016,'trim')
+      if(steel)k.tube(0xb9a58c,x,y,bed+.0065,.00072,max(width,height),horizontal?'s':'y',8)
+    }
+  }
+  for(const p of plan.places)if(isCell(p)||isGun(p)){
+    const x=p.x-p.w/2,y=p.y+p.h/2
+    if(x>-.149)rib(x-.0025,p.y,.004,p.h+.005)
+    if(x<-.149&&isCell(p))rib(0,y+(p.i===0?.0045:.0025),.304,.004)
+  }
+  for(const side of [-1,1]){
+    k.block(look.shell,side*(w-.005),0,bed+.003,.007,plan.h-.014,.023,.002,'trim')
+    k.block(look.shell,0,side*(h-.005),bed+.003,plan.w-.014,.007,.023,.002,'trim')
+    if(kind==='woodCrate'||steel){
+      for(const end of [-1,1]){
+        const x=side*(w-.008),y=end*(h-.008)
+        k.block(chrome,x-side*.017,y,rim+.0006,.043,.010,.002,.0007)
+        k.block(chrome,x,y-end*.023,rim+.0006,.010,.036,.002,.0007)
+        for(const [dx,dy] of [[.005,0],[.032,0],[0,.032]]){
+          const u=x-side*dx,v=y-end*dy
+          k.tube(0x433a30,u,v,rim+.0016,.0034,.001,'x',12)
+          k.tube(0xa89a83,u,v,rim+.0025,.0024,.0014,'x',8)
+        }
+      }
+    }
+    if(steel||kind==='woodCrate'||kind==='medTray'){
+      // Rolled hinge leaves alternate along a common steel pin.
+      const x=.093*side
+      k.tube(0x544e40,x,h-.0005,rim,.0018,.055,'s',12)
+      for(let i=-2;i<=2;i++)k.tube(i%2?chrome:look.rib,x+i*.010,h-.0005,rim,.0038,.0094,'s',12)
+      k.block(chrome,x,-h+.001,.001,.035,.016,.014,.0016)
+      k.block(0x393933,x,-h+.001,.008,.022,.009,.003,.001)
+      k.block(0x998b70,x,-h+.001,.010,.017,.006,.003,.001)
+    }else if(rubber){
+      k.tube(0x292927,side*(w-.006),0,rim,.003,plan.h-.025,'y',10,.003,'trim')
+      k.tube(0x292927,0,side*(h-.006),rim,.003,plan.w-.025,'s',10,.003,'trim')
+    }
+  }
+  if(kind==='woodDrawer'){
+    for(const side of [-1,1])k.block(0x796140,side*.045,-h,.002,.009,.024,.013,.002)
+    k.tube(0xb39155,0,-h-.009,.004,.004,.104,'s',12)
+  }
+  return k.bake()
+}
 // Paint in metres on the leaf, y up. Stitching, worn edges, stencils.
 function paint(plan){
   const look=looks[plan.kind],W=1152,k=W/plan.w,H=round(plan.h*k),wood=plan.kind==='box'
+  if(plan.interior)return paintTray(plan,look,W,H,k)
   return canvas(W,H,c=>{
     const r=rng(31+plan.kind.length*7),X=x=>(x+plan.w/2)*k,Y=y=>(plan.h/2-y)*k
     const rect=(x,y,w,h,style)=>{c.fillStyle=style;c.fillRect(X(x-w/2),Y(y+h/2),w*k,h*k)}
@@ -173,19 +393,20 @@ function paint(plan){
     if(wood){c.globalAlpha=.55;text('PROPERTY OF THE RESISTANCE',0,-plan.h/2+.0085,.0085,'#20160b');c.globalAlpha=1}
   })
 }
-// Numbers 0 to 63 on strips of tape, in one texture.
+// Containers can collect several packs' worth of the same rounds.
 function numbers(){
-  return canvas(1024,640,(c,w,h)=>{
-    const r=rng(5),tw=w/8,th=h/8
-    for(let n=0;n<64;n++){
-      const x=n%8*tw,y=Math.floor(n/8)*th
+  return canvas(2048,1280,(c,w,h)=>{
+    c.scale(.5,.5)
+    const r=rng(5),tw=w/16,th=h/16
+    for(let n=0;n<1000;n++){
+      const x=n%32*tw,y=Math.floor(n/32)*th
       c.fillStyle='#e6d8b2';c.beginPath();c.moveTo(x+6,y+5)
       for(let i=0;i<=8;i++)c.lineTo(x+6+r()*4,y+5+i*(th-10)/8)
       for(let i=8;i>=0;i--)c.lineTo(x+tw-6-r()*4,y+5+i*(th-10)/8)
       c.closePath();c.fill()
       for(let i=0;i<90;i++){c.fillStyle='#6b542a18';c.fillRect(x+10+r()*(tw-26),y+6+r()*(th-14),2+r()*12,1.4)}
       c.fillStyle='#26302a';c.font='700 70px '+type;c.textAlign='center';c.textBaseline='middle'
-      c.fillText(String(n),x+tw/2,y+th/2+5)
+      c.fillText(String(n),x+tw/2,y+th/2+5,tw-22)
     }
   })
 }
@@ -333,19 +554,25 @@ export function createGearView({hands,mats},model,environment,gear){
     g.setIndex(idx);g.computeVertexNormals();return g
   })()
   const tags=new T.MeshStandardMaterial({map:numbers(),roughness:.95,transparent:true,alphaTest:.4,envMapIntensity:.3})
-  tags.onBeforeCompile=sh=>{sh.vertexShader='attribute vec2 tile;\n'+sh.vertexShader.replace('#include <uv_vertex>','#include <uv_vertex>\nvMapUv=(uv+tile)/8.;')}
+  tags.onBeforeCompile=sh=>{sh.vertexShader='attribute vec2 tile;\n'+sh.vertexShader.replace('#include <uv_vertex>','#include <uv_vertex>\nvMapUv=(uv+tile)/32.;')}
   const matrix=new T.Matrix4(),q0=new T.Quaternion(),a=new V(),b=new V(),tint=new T.Color()
 
   function leafFor(plan){
-    const name=plan.kind+(plan.kind==='loose'?plan.places[0].i:plan.kind==='box'?plan.places.length:'')
+    const name=plan.kind+(plan.kind==='loose'?plan.places[0].i:plan.kind==='box'||plan.interior?plan.places.length:'')
     if(leaves.has(name))return leaves.get(name)
     const look=looks[plan.kind],group=new T.Group(),g=sheet(plan),wood=plan.kind==='box'
-    const front=new T.Mesh(g,new T.MeshStandardMaterial({map:paint(plan),bumpMap:weave,bumpScale:wood?.12:.75,roughness:.93,envMapIntensity:.35}))
+    const map=paint(plan)
+    const front=new T.Mesh(g,new T.MeshStandardMaterial({map,bumpMap:plan.interior?map:weave,bumpScale:plan.interior?.24:wood?.12:.75,roughness:look.rough??.93,envMapIntensity:.35}))
     // The outside of the pack shows while it swings open.
     const back=new T.Mesh(g,shared.back.clone());back.material.color.set(look.shell);back.material.side=T.BackSide
     back.position.z=-.004
     front.updateMatrix();front.matrixAutoUpdate=false;back.updateMatrix();back.matrixAutoUpdate=false
     group.add(front,back)
+    if(plan.interior){
+      group.name=plan.kind
+      group.visible=false
+      group.add(hardware(plan,look))
+    }
     const cells=plan.places.filter(isCell),racks=plan.places.filter(isGun)
     const cellIndex=new Map()
     for(let i=0;i<cells.length;i++)cellIndex.set(cells[i].x+','+cells[i].y,i)
@@ -355,18 +582,19 @@ export function createGearView({hands,mats},model,environment,gear){
     const straps=new T.InstancedMesh(strap,shared.band,max(1,racks.length*2))
     const shadows=new T.InstancedMesh(plane,shade,cells.length+racks.length)
     for(const m of [lips,count,straps,shadows]){m.frustumCulled=false;m.matrixAutoUpdate=false;m.instanceMatrix.setUsage(T.DynamicDrawUsage);group.add(m)}
+    if(plan.interior)lips.visible=straps.visible=false
     count.renderOrder=3;shadows.renderOrder=1
     const names=racks.map(p=>{
       const w=min(p.w-.008,.118),h=.013,map=canvas(round(44*w/h),44,()=>{})
       const m=new T.Mesh(plane,new T.MeshStandardMaterial({map,transparent:true,depthWrite:false,roughness:.95,envMapIntensity:.3}))
-      m.scale.set(w,h,1);m.position.set(p.x+p.w/2-w/2-.003,p.y-p.h/2+.0085,wood?.001:.015);m.renderOrder=4
+      m.scale.set(w,h,1);m.position.set(p.x+p.w/2-w/2-.003,p.y-p.h/2+.0085,plan.interior?bed+.002:wood?.001:.015);m.renderOrder=4
       m.updateMatrix();m.matrixAutoUpdate=false
       group.add(m);return {map,mesh:m,text:''}
     })
     const notes=['log','title'].map(area=>plan.places.find(p=>p.area===area)).filter(Boolean).map(p=>{
       const map=canvas(1000,round(1000*p.h/p.w),()=>{}),m=new T.Mesh(slipStock(),new T.MeshStandardMaterial({map,roughness:.95,envMapIntensity:.3}))
-      m.scale.set(p.w,p.h,1);m.position.set(p.x,p.y,.0045);m.rotation.z=p.area==='log'?.008:0;m.updateMatrix();m.matrixAutoUpdate=false;group.add(m)
-      const s=new T.Mesh(plane,shade);s.scale.set(p.w*1.12,p.h*1.6,1);s.position.set(p.x+.002,p.y-.003,.003);s.renderOrder=1;s.updateMatrix();s.matrixAutoUpdate=false;group.add(s)
+      m.scale.set(p.w,p.h,1);m.position.set(p.x,p.y,plan.interior?rim+.0016:.0045);m.rotation.z=p.area==='log'?.008:0;m.updateMatrix();m.matrixAutoUpdate=false;group.add(m)
+      const s=new T.Mesh(plane,shade);s.scale.set(p.w*1.12,p.h*1.6,1);s.position.set(p.x+.002,p.y-.003,plan.interior?rim+.0006:.003);s.renderOrder=1;s.updateMatrix();s.matrixAutoUpdate=false;group.add(s)
       return {map,area:p.area,text:'',s0:null,s1:null,s2:null,s3:null}
     })
     const leaf={plan,group,lips,count,straps,shadows,cells,racks,cellIndex,live:new Array(cells.length).fill(null),dirty:true,wasActive:false,names,notes,show:0,x:0}
@@ -396,8 +624,9 @@ export function createGearView({hands,mats},model,environment,gear){
     const name=id+n
     if(!baked.has(name)){
       const {size,mid,source}=sizeOf(id),spots=stacks[id]?.[n-1]??[[0,0,0]],bins=new Map()
-      let x0=1e9,x1=-1e9,y0=1e9,y1=-1e9
+      let x0=1e9,x1=-1e9,y0=1e9,y1=-1e9,back=.5
       for(const [x,y,z] of spots){
+        back=max(back,.5-z)
         const px=x*size.x,py=y*size.y
         source.position.set(px,py,z*size.z).sub(mid)
         source.updateMatrix();source.updateMatrixWorld(true)
@@ -419,7 +648,7 @@ export function createGearView({hands,mats},model,environment,gear){
         g.translate(-(x0+x1)/2,-(y0+y1)/2,0)
         const mesh=new T.Mesh(g,material);mesh.frustumCulled=false;mesh.matrixAutoUpdate=false;root.add(mesh)
       }
-      baked.set(name,{root,w:x1-x0,h:y1-y0,d:size.z})
+      baked.set(name,{root,w:x1-x0,h:y1-y0,d:size.z,back:back*size.z})
     }
     const kept=baked.get(name)
     return {...kept,root:kept.root.clone()}
@@ -588,7 +817,7 @@ export function createGearView({hands,mats},model,environment,gear){
     }
     if(!leaf.dirty&&!active&&!leaf.wasActive)return
     leaf.dirty=false;leaf.wasActive=active
-    const wood=leaf.plan.kind==='box',tileAttr=leaf.count.geometry.attributes.tile
+    const wood=leaf.plan.kind==='box',tray=leaf.plan.interior,tileAttr=leaf.count.geometry.attributes.tile
     for(let i=0;i<cells.length;i++){
       const p=cells[i],live=liveArr[i]
       const o=live&&items.get(live.key),item=live&&gear.at(live)
@@ -597,10 +826,10 @@ export function createGearView({hands,mats},model,environment,gear){
       const bottom=p.y-p.h/2+.0006,swell=o&&!o.moving?(wood?.015:.019):.008
       leaf.lips.setMatrixAt(i,matrix.compose(a.set(p.x,bottom,-.004),q0.identity(),b.set(p.w*.985*out,bandHeight*out,swell)))
       const on=n>0&&live?1:0
-      leaf.count.setMatrixAt(i,matrix.compose(a.set(p.x,bottom+bandHeight/2,swell-.0015),q0.identity(),b.set(on,on,on)))
-      const m=min(63,n);tileAttr.setXY(i,m%8,7-Math.floor(m/8))
+      leaf.count.setMatrixAt(i,matrix.compose(a.set(p.x,bottom+bandHeight/2,tray?bed+.003:swell-.0015),q0.identity(),b.set(on,on,on)))
+      const m=min(999,max(0,n));tileAttr.setXY(i,m%32,31-Math.floor(m/32))
       const dark=o&&!o.moving?1:0
-      leaf.shadows.setMatrixAt(i,matrix.compose(a.set(p.x+.003,p.y-.002,-.0055),q0.identity(),b.set(p.w*1.05*dark,p.h*1.02*dark,1)))
+      leaf.shadows.setMatrixAt(i,matrix.compose(a.set(p.x+.003,p.y+(tray?.003:-.002),tray?bed+.0007:-.0055),q0.identity(),b.set(p.w*1.05*dark,p.h*1.02*dark,1)))
     }
     for(let i=0;i<racks.length;i++){
       const p=racks[i],o=items.get(p.area+p.i),on=o&&!o.moving?1:0,w=on?o.size.w*o.scale:0,high=on?o.size.h*o.scale:0
@@ -611,11 +840,12 @@ export function createGearView({hands,mats},model,environment,gear){
       const strapW=min(.006,w*.06),strapH=min(p.h*.86,tall)*on,strapD=.0125+(on?o.size.d*o.scale*.21:0)
       leaf.straps.setMatrixAt(i*2,matrix.compose(a.set(p.x-.31*w,y,-.003),q0.identity(),b.set(strapW,strapH,strapD)))
       leaf.straps.setMatrixAt(i*2+1,matrix.compose(a.set(p.x+.25*w,y,-.003),q0.identity(),b.set(strapW,strapH,strapD)))
-      leaf.shadows.setMatrixAt(cells.length+i,matrix.compose(a.set(p.x+.004,p.y,-.0028),q0.identity(),b.set((w*1.12||.001)*on,p.h*.92*on,1)))
+      leaf.shadows.setMatrixAt(cells.length+i,matrix.compose(a.set(p.x+.004,p.y,tray?bed+.0007:-.0028),q0.identity(),b.set((w*1.12||.001)*on,p.h*.92*on,1)))
       const id=p.area==='gun'?s.slots[p.i]:s.locker()?.slots[p.i]?.id
       const rounds=p.area==='gun'?s.ammo[id]:s.locker()?.slots[p.i]?.count
       const number=p.area==='gun'?(p.i+1)+'   ':'',text=id?number+guns[id].name+(id==='knife'?'':'   '+rounds+'/'+guns[id].cap):number+['Primary','Secondary','Pistol','Knife'][p.i]
       const activeGun=p.area==='gun'&&id===s.weapon,label=leaf.names[i],state=text+activeGun+!!id
+      if(tray)label.mesh.visible=!!id&&!!on
       if(label.text!==state){
         label.text=state
         redraw(label.map,(c,W,H)=>{
@@ -634,7 +864,21 @@ export function createGearView({hands,mats},model,environment,gear){
   function notes(leaf,s){
     for(const note of leaf.notes){
       if(note.area==='title'){
-        const s0=(s.storage?.()??s.home())?.name??'',s1=gear.rows,s2=gear.scroll
+        const box=s.storage?.()??s.home(),s0=box?.name??'',s1=gear.rows,s2=gear.scroll
+        if(leaf.plan.interior){
+          const place=box?.place??'',id=box?.id
+          if(note.s0===id&&note.s1===s1&&note.s2===s2)continue
+          note.s0=id;note.s1=s1;note.s2=s2
+          redraw(note.map,(c,w,h)=>{
+            paper(c,w,h,17)
+            c.textBaseline='middle';c.textAlign='left';c.fillStyle=ink
+            c.font='700 83px '+type;c.fillText(s0.toUpperCase(),35,h*.33,w-70)
+            c.font='600 56px '+type;c.fillStyle=red
+            c.fillText(place.toUpperCase(),35,h*.78,s1>4?w-280:w-70)
+            if(s1>4){c.textAlign='right';c.fillText((s2+1)+'–'+(s2+4)+' / '+s1,w-36,h*.78,193)}
+          })
+          continue
+        }
         if(note.s0===s0&&note.s1===s1&&note.s2===s2)continue
         note.s0=s0;note.s1=s1;note.s2=s2
         const sub=s1>4?'ROW '+(s2+1)+'–'+(s2+4)+' OF '+s1+'   SCROLL':s1<4?s1*5+' SLOTS':''
@@ -724,7 +968,7 @@ export function createGearView({hands,mats},model,environment,gear){
     const {plan}=gear
     dt=min(.05,dt);time+=dt
     // Step back when the footlocker is open as well, so everything fits.
-    const want=max(.52,(plan.width+.08)/(2*Math.tan(29*PI/180)*aspect))
+    const want=max(.52,(plan.width+(s.openContainer?.17:.08))/(2*Math.tan(29*PI/180)*aspect))
     depth=ready?depth+(want-depth)*(1-exp(-dt*9)):want
     camera.updateProjectionMatrix();camera.updateMatrixWorld()
     const rise=smooth(.02,.62,p),swing=s.worn?sin(PI*smooth(.34,.94,p))*.15:0
@@ -733,10 +977,10 @@ export function createGearView({hands,mats},model,environment,gear){
     seen.clear()
     for(const l of plan.leaves){
       const leaf=leafFor(l.plan);seen.add(leaf)
-      if(!leaf.group.visible){leaf.group.visible=true;leaf.dirty=true;leaf.x=l.x+(leaf.plan.kind==='rig'?0:.05);leaf.show=ready?0:1}
+      if(!leaf.group.visible){leaf.group.visible=true;leaf.dirty=true;leaf.x=l.x+(leaf.plan.kind==='rig'||leaf.plan.interior?0:.05);leaf.show=ready?0:1}
       leaf.show+=(1-leaf.show)*(1-exp(-dt*9))
       leaf.x+=(l.x-leaf.x)*(ready?1-exp(-dt*12):1)
-      const pack=!!backpacks[leaf.plan.kind],box=leaf.plan.kind==='box'
+      const pack=!!backpacks[leaf.plan.kind],box=leaf.plan.kind==='box'||leaf.plan.interior
       const shut=pack?max(1-smooth(.34,.94,p),1-smooth(0,.97,leaf.show)):0
       // The pack is hinged on the rig and swings open to the right.
       const turn=-shut*3.02,half=leaf.plan.w/2+.006
@@ -759,7 +1003,12 @@ export function createGearView({hands,mats},model,environment,gear){
       if(o.place){
         const {w,h}=o.place
         let rise
-        if(big){
+        if(l.plan.interior){
+          // Leave the lower ledge clear for the count or weapon strip. The
+          // backmost member of a bundle rests directly on the well floor.
+          rise=.0067
+          fit=min((w-.011)/o.size.w,(h-.020)/o.size.h)
+        }else if(big){
           rise=gunRise(o.place)
           fit=min((w-.012)/o.size.w,(h-.008-2*rise)/o.size.h)
         }else{
@@ -769,7 +1018,8 @@ export function createGearView({hands,mats},model,environment,gear){
           fit=min((w-.005)/o.size.w,(h-bandHeight-(carton?.0045:.002))/o.size.h)
           rise=carton?bandHeight/2-.001:-h/2+bandHeight-.001+o.size.h*fit/2
         }
-        spot.set(o.place.lx,o.place.ly+rise,(wood?big?-.001:-.002:big?.0085:.0045)+(hovered?.004:0)).applyMatrix4(l.group.matrix)
+        const z=l.plan.interior?bed+.0008+o.size.back*fit*.42:wood?big?-.001:-.002:big?.0085:.0045
+        spot.set(o.place.lx,o.place.ly+rise,z+(hovered?.004:0)).applyMatrix4(l.group.matrix)
       }else{
         fit=big?.19/max(o.size.w,.001):min(.056/o.size.w,.056/o.size.h)
         spot.set(hand.u,hand.v,.03)

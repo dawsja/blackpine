@@ -634,7 +634,11 @@ export function createTeam({world,session,sound=()=>{},over=()=>{},resume}){
     valley(data){
       if(host||!data)return
       if(data.squad)s.worldContent?.setSquad(whole(data.squad,1,maxPlayers,1))
-      if(data.content){s.worldContent?.apply(data.content);s.shareNotes(rows(data.content.n))}
+      if(data.content){
+        s.worldContent?.apply(data.content)
+        if(s.openContainer)s.refreshContainer()
+        s.shareNotes(rows(data.content.n))
+      }
       if(Array.isArray(data.snares))s.snares=readSnares(data.snares)
       if(Array.isArray(data.fires)){
         s.stoves.clear()
@@ -840,9 +844,9 @@ export function createTeam({world,session,sound=()=>{},over=()=>{},resume}){
     },
     // Ask the host to do something to the valley. False when it cannot be sent.
     world(action,id,order){
-      // A checkpoint taken as the host sets this trap must already see it
+      // The host's next checkpoint must see the snare or container deposit
       // gone from the returning operator's pockets.
-      if(!host&&action==='setSnare')reportKit()
+      if(!host&&(action==='setSnare'||order?.give))reportKit()
       return work.world(action,id,order)
     },
     nextSnareId(){return ++lastSnare},

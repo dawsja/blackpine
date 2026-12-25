@@ -4,5 +4,8 @@
   "assets": {
     "directory": "./dist",
     "not_found_handling": "single-page-application"
-  }
+  },
+  "routes": [
+    { "pattern": "blackpine.orchid.codes", "custom_domain": true }
+  ]
 }

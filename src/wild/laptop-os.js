@@ -78,7 +78,7 @@ export function createOs({app,sound=()=>{},measure=guess,keys=bindings}){
     if(waiting){stopKey();return true}
     if(ask){ask=null;touch();return true}
     if(page()==='lobby'){leaveSquad();return true}
-    if(page()==='join'&&session()?.state==='joining'){app.act.leave();touch();return true}
+    if(page()==='join'&&session()?.state==='joining')app.act.leave()
     if(stack.length>1){stack.pop();enter(page());return true}
     if(page()==='pause'){app.act.resume();return true}
     return false

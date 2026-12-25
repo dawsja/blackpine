@@ -217,10 +217,15 @@ bindings.onChange(()=>{
   $deploy.textContent='Press '+key('deploy')+' to deploy the parachute now.'
 })
 navigator.keyboard?.getLayoutMap?.().then(map=>bindings.setLayout(map)).catch(()=>{})
-// Full screen can hand browser shortcuts to the game, so crouching with Ctrl
-// while walking forward no longer means "close this tab".
+// Keep browser shortcuts captured even after a rebind. A tap of Escape belongs
+// to the game, while the browser still owns its long-press exit gesture.
+function lockedKeyCodes(){
+  return [...new Set([...bindings.codes(),'Escape','ControlLeft','ControlRight','ShiftLeft','ShiftRight',
+    'KeyW','KeyA','KeyS','KeyD','KeyR','KeyT','KeyN','KeyF','KeyH','KeyP','KeyK','KeyM','KeyV','Tab',
+    'Digit1','Digit2','Digit3','Digit4','Digit5','Digit6','Digit7','Digit8'])]
+}
 function holdKeys(){
-  if(document.fullscreenElement)navigator.keyboard?.lock?.(bindings.codes())?.catch?.(()=>{})
+  if(document.fullscreenElement)navigator.keyboard?.lock?.(lockedKeyCodes())?.catch?.(()=>{})
   else navigator.keyboard?.unlock?.()
 }
 document.addEventListener('fullscreenchange',holdKeys)
@@ -238,11 +243,31 @@ function openPack(){
   sounds.event('pack',s);hud()
 }
 function closePack(){
-  if(!s?.packOpen)return
+  // Raising a paper sheet can already have removed Tab from the simulation.
+  const open=s.packOpen
   s.keys.delete('Tab');world.gear.letGo()
-  if(mode==='play'){sounds.event('pack',s);hud()}
+  s.closeContainer?.()
+  if(open&&mode==='play'){sounds.event('pack',s);hud()}
 }
 const handling=()=>s.packOpen||s.packProgress>.3
+
+function closeTopMenu(){
+  if(world.gear?.offer){
+    world.gear.offer=null;world.gear.refresh()
+  }else if(s.packOpen){
+    closePack();return true
+  }else if(s.paper?.active||s.paper?.switching){
+    // Notes, recipes and plans share the same sheet, including mid-turn.
+    s.paper.close()
+  }else if(s.build?.active){
+    s.build.active=false;s.build.ghost=null
+  }else if(s.mapOpen)s.mapOpen=false
+  else if(s.binocularsActive)s.binocularsActive=false
+  else if(s.searchState||s.chore||s.fishingState)s.searchState=s.chore=s.fishingState=null
+  else return false
+  hud()
+  return true
+}
 
 // ---- Between the laptop and the valley ----
 function pause(){
@@ -254,6 +279,7 @@ function pause(){
 }
 function enter(){
   if(mode==='loading')return
+  escHandledAt=-Infinity
   go('play');app.notice='';app.outcome=null
   sounds.resume()
   s.clear();controls.clear()
@@ -270,15 +296,20 @@ async function shut(){
 }
 // The browser only hands over the mouse after a click, and not right after
 // Esc. Until then the valley waits, or carries on without you in a squad.
-let grabbing=false
+let grabbing=false,escHandledAt=-Infinity
+async function requestMouse(){
+  try{await canvas.requestPointerLock?.()}catch{} // The next click can retry.
+}
 async function grab(){
   if(grabbing||locked())return
   grabbing=true
   try{
-    const lock=canvas.requestPointerLock()
+    const lock=requestMouse()
     const full=options.fullscreen&&document.fullscreenEnabled&&!document.fullscreenElement&&
       document.documentElement.requestFullscreen({navigationUI:'hide'}).catch(()=>{})
-    await lock;await full
+    await full
+    holdKeys()
+    await lock
     if(!locked())await new Promise(r=>setTimeout(r,130))
   }catch{}
   grabbing=false
@@ -404,6 +435,10 @@ function hud(){
 function frame(){
   requestAnimationFrame(frame)
   if(mode==='loading')return
+  if(contextLost){
+    if(team&&!document.hidden)idle()
+    return
+  }
   const now=performance.now()
   const limit=mode==='play'?options.limit:(options.limit?Math.min(options.limit,144):0)
   if(limit&&now+.55<next){
@@ -443,23 +478,60 @@ function frame(){
   }
 }
 
+// Let the renderer rebuild GPU resources before drawing again. Keep a solo
+// run paused so the player can take control when the picture comes back.
+let contextLost=false
+canvas.addEventListener('webglcontextlost',e=>{
+  e.preventDefault()
+  contextLost=true
+  pause()
+  $stage.textContent='Graphics interrupted. Waiting for recovery. Reload if this persists.'
+  $status.hidden=false
+})
+canvas.addEventListener('webglcontextrestored',()=>{
+  requestAnimationFrame(()=>{
+    contextLost=false
+    if(mode==='loading')return
+    world.resize()
+    touch()
+    last=performance.now();next=0
+    $status.hidden=true
+  })
+})
+
 // ---- Input ----
 document.addEventListener('pointerlockchange',()=>{
   if(locked()){$grab.hidden=true;if(mode!=='play')document.exitPointerLock()}
   else if(mode==='play'&&!grabbing){
-    // Some browsers take Esc for pointer lock before dispatching a key.
-    if(s.notePage?.visible){
-      if(s.notePage.open)s.paper.close()
-      s.clear();controls.clear();hud()
-    }else pause()
+    // A browser can send both events for one Escape, or only release the mouse.
+    const handled=performance.now()-escHandledAt<400
+    escHandledAt=-Infinity
+    if(!handled&&!closeTopMenu()){pause();return}
+    // clear() drops Tab and the whole container. Dismissing a card should
+    // leave the exact same inventory (including split stacks) underneath.
+    const {packOpen,openContainer,containerView}=s
+    s.clear();controls.clear()
+    if(packOpen){
+      s.keys.add('Tab')
+      if(openContainer){s.openContainer=openContainer;s.containerView=containerView}
+    }
+    hud()
+    if(handled)requestMouse()
   }
 })
 document.addEventListener('visibilitychange',()=>{if(document.hidden)pause()})
-window.addEventListener('pagehide',()=>{if(mode==='play'||team&&mode==='paused')checkpoint(s)})
+const activeRun=()=>mode==='play'||team&&mode==='paused'
+window.addEventListener('beforeunload',e=>{
+  if(!activeRun())return
+  e.preventDefault()
+  e.returnValue=''
+  checkpoint(s)
+})
+window.addEventListener('pagehide',()=>{if(activeRun())checkpoint(s)})
 window.addEventListener('blur',pause)
-window.addEventListener('resize',()=>world?.resize())
+window.addEventListener('resize',()=>{if(!contextLost)world?.resize()})
 document.addEventListener('contextmenu',e=>e.preventDefault())
-const desk=()=>mode!=='loading'&&mode!=='play'
+const desk=()=>!contextLost&&mode!=='loading'&&mode!=='play'
 function aim(e){world.laptop.pointer(e.clientX/innerWidth*2-1,1-e.clientY/innerHeight*2)}
 let woken=false
 document.addEventListener('mousemove',e=>{
@@ -476,8 +548,7 @@ function pressed(code,tap){
   if(ids.includes('pause')){pause();return}
   if(ids.includes('pack')){if(s.packOpen)closePack();else openPack();return}
   // Turning to anything else puts the gear away first.
-  if(wasOpen&&!s.packOpen)world.gear.letGo()
-  else if(wasOpen&&ids.some(id=>id==='use'||id==='map'||id==='reload'&&!s.locker()))closePack()
+  if(wasOpen&&(!s.packOpen||ids.some(id=>id==='use'||id==='map'||id==='reload'&&!s.locker())))closePack()
   if(ids.includes('hints')){
     options.hints=!options.hints
     setHidden($hud,!!s.vehicle||!options.hints);write(storage,options)
@@ -519,7 +590,7 @@ window.addEventListener('keydown',e=>{
   if(!e.metaKey&&(!e.altKey||e.code.startsWith('Alt')))e.preventDefault()
   if(e.repeat)return
   if(e.code==='Escape'){
-    if(s.notePage?.open){s.paper.close();hud()}
+    if(closeTopMenu())escHandledAt=performance.now()
     else pause()
     return
   }
@@ -551,10 +622,11 @@ async function rehearse(){
 }
 async function start(){
   await paint()
-  world=await createWorld(canvas,options,(...args)=>sounds.event(...args),text=>{$stage.textContent=text},app,
+  world=await createWorld(canvas,options,(...args)=>sounds.event(...args),text=>{if(!contextLost)$stage.textContent=text},app,
     name=>sounds.ui(name,options.volume))
   s=world.state
   s.openPack=openPack
+  s.closePack=closePack
   await world.prepare()
   baked.clips.then(clips=>{if(clips)keepClips(clips)})
   world.gear.close=closePack
@@ -569,7 +641,7 @@ async function start(){
   if(import.meta.env.DEV)window.game={world,session,app,get team(){return team}}
   world.draw(0)
   await rehearse()
-  $status.hidden=true
+  $status.hidden=!contextLost
   last=performance.now()
   menu()
   requestAnimationFrame(frame)

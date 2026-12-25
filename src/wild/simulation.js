@@ -2,7 +2,7 @@ import {seatTime} from './reload.js'
 import {stepLength} from './survivor-stride.js'
 import {waveHeight} from './waves.js'
 import {key as named,kbd} from './bindings.js'
-import {backpacks,carriedAxe,createStash,createStore,drawFuel,fuelCarried,fuelHeld,fuelRoom,goods,isAxe,litresIn,pockets,pourFuel,send,shift} from './inventory.js'
+import {backpacks,carriedAxe,columns,createStash,createStore,drawFuel,fuelCarried,fuelHeld,fuelRoom,goods,isAxe,litresIn,pockets,pourFuel,send,shift} from './inventory.js'
 import {fieldPaper} from './field-paper.js'
 import {craftingPage} from './crafting.js'
 import {cabins,posts,clamp,smooth,lerp,playLimit,eastFence,southFence,boundary} from './land.js'
@@ -15,7 +15,7 @@ import {NOISE_PROFILES,compassPoint} from './ecology.js'
 import {DROP_BRIEFING,notePage as journal} from './note-sheet.js'
 import {caliberAmmoIds,craftRecipe,gunAmmo,isCaliberAmmo,recipeById,recipeStatus,survivalGoods} from './survival-catalog.js'
 import {applySleep,createSurvivalState,exertion,sleepHours,sleepStatus,survivalDrainRates,survivalModifiers} from './survival-state.js'
-import {LANDMARKS,LOCKS,SPRINGS,bearingTo,gridSquare,isDepleted,milling,mineDepthAt,readNote,skiffRate,skiffRoute,startSearch,waterSourceAt} from './world-content.js'
+import {LANDMARKS,LOCKS,LOOT_IDS,SPRINGS,bearingTo,gridSquare,isDepleted,milling,mineDepthAt,readNote,skiffRate,skiffRoute,startSearch,waterSourceAt} from './world-content.js'
 const {abs,floor,hypot,min,max,exp,cos,sin,sqrt,atan2}=Math
 const TICK=1/240
 const damp=(a,b,k,dt)=>lerp(a,b,1-exp(-k*dt))
@@ -60,6 +60,65 @@ const emptyMagazines=()=>Object.fromEntries(firearms.map(id=>[id,0]))
 // Usable parts left in each firearm once it is stripped at a bench.
 const gunScrap={usp:1,shotgun:1,mp5:2,scout:2,ak:2,carbine:2}
 const supplies=['med','food','water','wood']
+// The valley uses this same set to validate returns, save rows and squad
+// deltas. Crafted goods can now be left behind, without changing spawn tables.
+for(const id of Object.keys(goods))if(id!=='ammo')LOOT_IDS.add(id)
+
+// Boxes store aggregate counts. Keep the arrangement local to the open lid,
+// including when a squad update replaces every item object in the box.
+function containerLocker(box){
+  const {id,type:kind,name,place}=box,slots=[null,null,null]
+  const rows=({drawer:2,cabinet:2,medCabinet:2,glovebox:2,shippingContainer:4,supplyPod:4,armoryCage:4})[kind]??3
+  const store=createStore(rows*columns)
+  let last=[]
+  const view={id,kind,name,place,container:box,store,slots,sync}
+  function sync(target){
+    const {items}=view.container
+    if(last.length===items.length){
+      let i=0
+      while(i<items.length&&last[i].id===items[i].id&&last[i].count===items[i].count)i++
+      if(i===items.length)return view
+    }
+    target??={}
+    last=items.map(c=>({...c}))
+    const gunsLeft=items.filter(c=>guns[c.id]),cells=store.cells
+    for(let i=0;i<slots.length;i++){
+      const gun=slots[i]
+      if(!gun)continue
+      const at=gunsLeft.findIndex(c=>c.id===gun.id&&c.count===gun.count)
+      if(at<0)slots[i]=null
+      else gunsLeft.splice(at,1)
+    }
+    for(const gun of gunsLeft){
+      const second=slots[0]||target.rack===1&&!slots[1]
+      const i=guns[gun.id].pistol?2:second?1:0
+      slots[i]={...gun}
+    }
+    const left=new Map(items.filter(c=>!guns[c.id]).map(c=>[c.id,c.count]))
+    // Preserve split stacks. When taking a piece, debit the chosen cell first.
+    const keep=i=>{
+      const c=cells[i]
+      if(!c)return
+      const n=left.get(c.id)??0
+      c.count=min(c.count,n)
+      if(!c.count)cells[i]=null
+      left.set(c.id,n-c.count)
+    }
+    for(let i=0;i<cells.length;i++)if(i!==target.stash)keep(i)
+    if(target.stash!=null)keep(target.stash)
+    for(const [id,count] of left)if(count){
+      let i=target.stash
+      if(i==null||cells[i]&&cells[i].id!==id)i=cells.findIndex(c=>c?.id===id)
+      if(i<0)i=cells.indexOf(null)
+      if(i<0){i=store.size;store.resize(i+columns)}
+      if(cells[i])cells[i].count+=count
+      else cells[i]={id,count}
+    }
+    if(cells.filter(Boolean).length>store.size-2)store.resize(store.size+columns)
+    return view
+  }
+  return sync()
+}
 const fmt2=n=>String(Math.floor(n)).padStart(2,'0')
 export function clockText(seconds){
   return fmt2(seconds/3600)+':'+fmt2(seconds/60%60)+':'+fmt2(seconds%60)
@@ -322,6 +381,8 @@ export class Expedition{
   team=null
   // The containers, notes and machines of the valley, once there is one.
   worldContent=null
+  openContainer=null
+  pendingLoot=new Set()
   _ecology=null
   // Lit and cold wood stoves by the id of their building, as {lit, fuel}.
   stoves=new Map()
@@ -404,6 +465,7 @@ export class Expedition{
   // The knife or a one-handed axe is out, so there is something to parry with.
   get melee(){return this.weapon==='knife'&&!this.bow&&this.axe!=='chainsaw'}
   clear(){
+    this.closeContainer()
     this.keys.clear();this.trigger=this.ads=this.tap=this.stab=false
     this.unguard()
     this.crafting.cancel()
@@ -433,6 +495,7 @@ export class Expedition{
   // A new survivor in the helicopter. The valley stays as it is.
   outfit(){
     this.clear()
+    this.pendingLoot.clear()
     this.paper.reset()
     this.accumulator=0
     this._bodyBank=this._valleyBank=this._minuteBank=this._flareBank=this._starve=0
@@ -853,6 +916,10 @@ export class Expedition{
       if(gun&&place.gun!==undefined&&this.slots.includes(gun.id)&&gun.id!==other?.id&&(from.rack??to.rack)!==undefined){
         this.tell(guns[gun.id].name+' already carried in slot '+(this.slots.indexOf(gun.id)+1));return false
       }
+    if(box?.container&&(from.rack!=null)!==(to.rack!=null)){
+      const target={...from,...to}
+      return this.trade(box.container,from.rack!=null?a:b,target,from.gun!=null?a:b)
+    }
     const put=(p,gun)=>{
       if(p.rack!==undefined)box.slots[p.rack]=gun?{...gun}:null
       else{this.slots[p.gun]=gun?.id??null;if(gun)this.ammo[gun.id]=gun.count}
@@ -868,18 +935,45 @@ export class Expedition{
   storeOf(name){return name==='stash'?this.locker()?.store:this.bag}
   arrange(from,i,to,j,amount){
     const a=this.storeOf(from),b=this.storeOf(to)
+    if(this.openContainer&&from!==to){
+      const taking=from==='stash'
+      return this.moveGoods(taking?i:j,taking?j:i,taking,amount)
+    }
+    if(this.openContainer&&from==='stash'){
+      const c=a.cells[i],other=a.cells[j]
+      if(!c||i===j||!Number.isInteger(j)||j<0||j>=a.size)return false
+      const n=min(c.count,floor(amount??c.count))
+      if(!(n>0))return false
+      if(other?.id===c.id||!other&&n<c.count){
+        a.cells[j]={id:c.id,count:(other?.count??0)+n}
+        if(!other&&!a.cells.includes(null))a.resize(a.size+columns)
+        c.count-=n
+        if(!c.count)a.cells[i]=null
+      }else{
+        if(n<c.count)return false
+        a.cells[i]=other;a.cells[j]=c
+      }
+      this.emit('arrange')
+      return true
+    }
     if(!a||!b||!shift(a,i,b,j,amount))return false
     this.emit('arrange')
     return true
   }
   transfer(from,i,amount){
+    if(this.openContainer)return from==='stash'?this.moveGoods(i,null,true,amount):this.moveGoods(null,i,false,amount)
     const a=this.storeOf(from),b=this.storeOf(from==='stash'?'bag':'stash')
     if(!a||!b||!a.cells[i])return false
     if(!send(a,i,b,amount))return from==='stash'?this.full():false
     this.emit('arrange')
     return true
   }
-  tidy(name='bag'){this.storeOf(name)?.sort();this.emit('arrange')}
+  tidy(name='bag'){
+    const store=this.storeOf(name)
+    if(name==='stash'&&this.openContainer)store.cells.sort((a,b)=>!a?+!!b:!b?-1:a.id.localeCompare(b.id))
+    else store?.sort()
+    this.emit('arrange')
+  }
   // `place` takes from the stack that was clicked. Quick-use keys leave it
   // out and use up the last stack of that kind first.
   consume(id,place){
@@ -1068,9 +1162,30 @@ export class Expedition{
     this._homeSh=sh;this._homeX=this.x;this._homeY=this.y;this._homeZ=this.z
     return this._homeVal=sh.inside(this)
   }
-  // The storage of this building, unless a teammate has their hands in it.
-  storage(){return this.harvest?.cargo()??this.build?.nearStore()??this.home()}
+  inspectBox(box){
+    if(!box?.opened||box.item||box.hidden||box.sealed||!(hypot(box.x-this.x,box.z-this.z)<=3.4)||
+      this.phase!=='ground'||!this.grounded||this.down||this.vehicle||this.ladder||this.swimming||this.swimBlend>.08||
+      this.mapOpen||this.mapProgress>0||this.notePage.open||this.sleeping||this.transit||this.tending!==null||
+      this.skinning||this.build?.active||this.searchState||this.chore||this.fishingState||this.logs)return false
+    this.openContainer=box
+    this.containerView=containerLocker(box)
+    this.openPack?.()
+    return true
+  }
+  closeContainer(){this.openContainer=this.containerView=null}
+  // Supply drops are replaced wholesale by the host, including the one in hand.
+  refreshContainer(){
+    if(!this.openContainer)return
+    const box=this.crate(this.openContainer.id)
+    if(!box?.opened){this.closeContainer();this.closePack?.();return}
+    this.openContainer=this.containerView.container=box
+    const order=this.pendingLoot.values().next().value
+    this.containerView.sync(order?.boxId===box.id?order.target:null)
+  }
+  // A searched box has no exclusive base or vehicle storage lock.
+  storage(){return this.openContainer??this.harvest?.cargo()??this.build?.nearStore()??this.home()}
   locker(){
+    if(this.openContainer)return this.containerView.sync()
     const b=this.storage()
     return b?.stash&&!this.team?.using(b)?b.stash:null
   }
@@ -1091,6 +1206,17 @@ export class Expedition{
   store(key,take){
     const box=this.locker()
     if(!box)return
+    if(box.container){
+      const i=Number(key.slice(-1))-1
+      if(i>=0&&i<=2)return this.slots[i]?this.rack({gun:i},{rack:i}):this.rack({rack:i},{gun:i})
+      const ids=key==='KeyR'?(this.hard?caliberAmmoIds:['ammo']):[supplies[i-4]]
+      const cells=take?box.store.cells:this.bag.cells
+      for(const [j,c] of cells.entries())if(c&&ids.includes(c.id)){
+        this.transfer(take?'stash':'bag',j,key==='KeyR'?c.count:1)
+        if(key!=='KeyR')break
+      }
+      return
+    }
     if(key==='Digit1'||key==='Digit2'||key==='Digit3'){
       const n=Number(key.slice(-1))-1,id=this.slots[n],saved=box.slots[n]
       if(!id&&!saved)return
@@ -1297,6 +1423,11 @@ export class Expedition{
     if(dt>0||ticked)this.renderAlpha=this.accumulator>0?clamp(this.accumulator/TICK):0
   }
   physics(dt){
+    if(this.openContainer&&(!this.packOpen||this.vehicle||this.swimming||this.down||
+      hypot(this.openContainer.x-this.x,this.openContainer.z-this.z)>3.2)){
+      this.closeContainer()
+      if(this.packOpen){this.closePack?.();this.keys.delete('Tab')}
+    }
     if(this.phase==='failed')return
     const t=this.time+=dt
     this.phaseTime+=dt;this.landAge+=dt;this.flashInfo-=dt
@@ -1882,12 +2013,12 @@ export class Expedition{
     if(this.hard&&!this.sleeping){
       const snow=snowCover(this.x,this.z),stores=[{key:'bag',store:this.bag,snowCover:snow}]
       const b=this.storage(),box=this.locker()
-      if(box&&(!this.team||this.team.host||this.packOpen))stores.push({key:'stash:'+b.id,store:box.store,snowCover:snow})
+      if(box&&!box.container&&(!this.team||this.team.host||this.packOpen))stores.push({key:'stash:'+b.id,store:box.store,snowCover:snow})
       const gone=this.survival.spoil(this.time,stores)
       if(gone.length)this.tell('Spoiled   ·   '+gone.map(g=>nameOf(g.id)+' × '+g.count).join(', '),3)
       this.listen()
     }
-    if(this.sketched.length&&this.time>=this.messageEnd&&!this.paper.active){
+    if(this.sketched.length&&this.time>=this.messageEnd&&!this.paper.active&&!this.openContainer){
       const names=this.sketched.splice(0).map(id=>recipeById.get(id).name)
       this.tell('New recipe sketched in ['+named('axe')+']: '+names.slice(0,3).join(', ')+(names.length>3?' and '+(names.length-3)+' more':''),3.6)
       this.emit('pencilMark')
@@ -2249,7 +2380,7 @@ export class Expedition{
     }
     if(best){const f=best();if(f)return f}
     if(loot||this.logs||this.fleet?.nearest?.(this)||this.harvest?.prompt?.()||this.build?.focus?.())return null
-    return this.waterFocus(home)??(empty?{kind:'container',container:empty,prompt:empty.name+sep+'Empty'}:null)
+    return this.waterFocus(home)??(empty?this.boxFocus(empty):null)
   }
   // An unopened box is searched, an open one is emptied a piece at a time.
   boxFocus(box){
@@ -2262,13 +2393,13 @@ export class Expedition{
       const verb=!lock?'Search':box.lock==='chain'?'Cut the chain':box.lock==='padlock'?'Cut the padlock':box.lock==='buried'?'Dig up':'Clear the snow'
       return {kind:'container',container:box,prompt:kbd('use')+verb+sep+title,use:()=>this.search(box)}
     }
-    const item=box.items[0],more=box.items.length-1
-    return {kind:'container',container:box,prompt:kbd('use')+'Take '+this.itemText(item)+(this.roomFor(item)?'':sep+'No room')+
-      (more?sep+more+' more'+sep+kbd('sprint','use')+'Take all':'')+sep+box.name,
-      use:()=>this.takeFrom(box,0),alt:()=>this.takeAll(box)}
+    const n=box.items.length
+    return {kind:'container',container:box,prompt:kbd('use')+'Look inside'+sep+box.name+sep+
+      (n?n+(n===1?' item':' items')+sep+kbd('sprint','use')+'Take all':'Empty'),
+      use:()=>this.openPack||!n?this.inspectBox(box):this.takeFrom(box,0),alt:n?()=>this.takeAll(box):null}
   }
   itemText({id,count=1}){return guns[id]?guns[id].name+'  ·  '+count+' loaded':nameOf(id)+(count>1?' × '+count:'')}
-  roomFor({id,count=1}){return guns[id]||backpacks[id]?count||1:min(count,this.bag.room(id))}
+  roomFor({id,count=1}){return guns[id]||backpacks[id]?count||1:min(count,this.lootRoom().room(id))}
   crate(id){
     const w=this.worldContent
     return w?.containers.get(id)??w?.replenish.flotsam.find(f=>f.id===id)??w?.replenish.pods.find(f=>f.id===id)??null
@@ -2279,25 +2410,91 @@ export class Expedition{
     const lock=!box.opened&&LOCKS[box.lock]
     this.noise('containerSearch',box.x,box.z,{scale:max(1,(lock?.noise??look.noise)/10)})
     return this.begin({container:box,duration:look.duration+(lock?.8:0),label:lock?lock.tool==='boltcutters'?'Cutting':'Digging':'Searching',
-      done:()=>this.act('open',box.id,{tools:lock?[lock.tool]:[]})})
+      done:()=>this.act('open',box.id,{tools:lock?[lock.tool]:[],inspect:true})})
   }
-  takeFrom(box,index){
-    const item=box.items[index],n=item&&this.roomFor(item)
+  // Reserve space for goods already claimed but still on the wire. Otherwise
+  // Take All can promise the same last pocket to several different stacks.
+  lootRoom(){
+    if(!this.pendingLoot.size)return this.bag
+    const bag=createStore(this.bag.size)
+    bag.load(this.bag.save())
+    for(const {item,count,target} of this.pendingLoot)if(goods[item]){
+      if(target.bag!=null&&!bag.cells[target.bag])bag.cells[target.bag]={id:item,count}
+      else bag.add(item,count)
+    }
+    return bag
+  }
+  moveGoods(stash,bag,taking,amount=Infinity){
+    const box=this.openContainer,store=this.locker().store
+    if([stash,bag].some(i=>i!=null&&(!Number.isInteger(i)||i<0))||stash!=null&&stash>=store.size||bag!=null&&bag>=this.bag.cells.length)return false
+    const found=store.cells[stash],held=this.bag.cells[bag],source=taking?found:held
+    if(!source||!(amount>=1))return false
+    if(backpacks[source.id])return this.takeFrom(box,box.items.findIndex(c=>c.id===source.id))
+    const target={stash,bag},same=held&&held.id===found?.id
+    let want=found,give=held&&{id:held.id,count:held.count}
+    if(taking){
+      if(same)give=null
+      const room=bag==null?this.roomFor(source):goods[source.id].stack-(same?held.count:0)
+      const count=min(room,source.count,floor(amount))
+      if(count<=0)return this.full()
+      if(give&&count<found.count)return false
+      want={id:source.id,count}
+    }else{
+      if(same)want=null
+      const count=min(source.count,floor(amount))
+      if(want&&(backpacks[want.id]||count<held.count||want.count>goods[want.id].stack))return false
+      give={id:source.id,count}
+    }
+    return this.trade(box,want,target,give)
+  }
+  // A swap is one order. The old item is held against that order until the
+  // host confirms both halves, or comes back to its original slot on refusal.
+  trade(box,want,target,give){
+    if(!box?.opened||box.item||hypot(box.x-this.x,box.z-this.z)>3.4)return false
+    const index=want?box.items.findIndex(c=>c.id===want.id&&(!guns[c.id]||c.count===want.count)):-1
+    if(want&&index<0)return false
+    for(const order of this.pendingLoot){
+      if(target.gun!=null&&(order.target.gun===target.gun||want&&order.item===want.id)||
+        target.bag!=null&&order.target.bag===target.bag||target.worn&&order.target.worn)return false
+    }
+    return this.act(want?'take':'return',box.id,{index,item:want?.id,count:want?.count,target,give})
+  }
+  leavePack(stash){
+    if(!this.openContainer||!this.worn||this.locker().store.cells[stash])return false
+    if(this.bag.cells.slice(pockets).some(Boolean)){this.tell('Empty the backpack first');return false}
+    return this.trade(this.openContainer,null,{worn:true,stash},{id:this.worn,count:1})
+  }
+  takeFrom(box,index,amount=Infinity,all=false){
+    const item=box.items[index]
     if(!item)return false
-    if(!n){this.full();return false}
-    return this.act('take',box.id,{index,item:item.id,count:guns[item.id]?item.count:n})
+    const {id}=item
+    if(guns[id]){
+      let gun=this.slotFor(id)
+      if(all){
+        if(this.slots.includes(id))return false
+        gun=(guns[id].pistol?[2]:[0,1]).find(i=>!this.slots[i]&&![...this.pendingLoot].some(o=>o.target.gun===i))
+        if(gun==null)return false
+      }
+      const old=this.slots[gun]
+      return this.trade(box,item,{gun},old&&{id:old,count:this.ammo[old]})
+    }
+    if(backpacks[id]){
+      if(this.worn===id||all&&this.worn)return false
+      if(this.bag.cells.slice(pockets+backpacks[id].cells).some(Boolean)){this.tell('Empty the extra pockets first');return false}
+      return this.trade(box,{id,count:1},{worn:true},this.worn&&{id:this.worn,count:1})
+    }
+    const count=min(this.roomFor(item),amount)
+    if(!count)return all?false:this.full()
+    return this.trade(box,{id,count},{})
   }
   takeAll(box){
-    // Items leave the list as they are taken, on this computer or the host's.
-    const list=box.items.map(i=>({...i}))
+    // A quick sweep never trades away equipment or drops overflow at our feet.
+    const list=box.items.slice().sort((a,b)=>+!!backpacks[b.id]-+!!backpacks[a.id])
     let k=0
     for(const item of list){
-      const at=box.items.findIndex(i=>i.id===item.id)
-      if(at<0||!this.roomFor(item))continue
-      if(this.act('take',box.id,{index:at,item:item.id,count:guns[item.id]?item.count:this.roomFor(item)}))k++
+      if(this.takeFrom(box,box.items.indexOf(item),Infinity,true))k++
     }
-    if(!k)this.full()
-    return true
+    return !!k||(list.length?this.full():false)
   }
   // Counting what is on hand towards a list of needs, as an offer to act().
   onHand(need){
@@ -2427,6 +2624,7 @@ export class Expedition{
   lieDown(claimed=true){
     const {status,hours}=this.sleepPlan(claimed)
     if(status!=='ready'){this.tell(sleepText[status]??'Claim this room to sleep here');return false}
+    this.closeContainer()
     this.keys.clear();this.trigger=this.ads=this.tap=this.stab=false
     this.searchState=this.chore=this.fishingState=null;this.binocularsActive=false;this.pull=0
     this.douse()
@@ -2476,6 +2674,7 @@ export class Expedition{
   // Under way on the skiff or on a rope, along [x, z] points. `real` is how
   // long the trip takes on the clock.
   embark(kind,points,duration,real=duration){
+    this.closeContainer()
     const along=[0]
     for(let i=1;i<points.length;i++)along.push(along[i-1]+hypot(points[i][0]-points[i-1][0],points[i][1]-points[i-1][1]))
     this.keys.clear();this.trigger=this.ads=this.tap=this.stab=false
@@ -2579,6 +2778,26 @@ export class Expedition{
   // The cost is put on the table first, so two people can never spend the same
   // thing. The host answers with what was used, and the rest goes back.
   act(action,id,data={},offer={}){
+    if(action==='return'||action==='take'&&data.give){
+      const {give,target}=data
+      if(!give||!target)return false
+      const {id:item,count}=give
+      if(firearms.includes(item)){
+        if(this.slots[target.gun]!==item||this.ammo[item]!==count)return false
+        this.lower(item);this.ammo[item]=0;this.slots[target.gun]=null
+      }else if(backpacks[item]){
+        if(item!==this.worn||count!==1||action==='return'&&this.bag.cells.slice(pockets).some(Boolean))return false
+        if(action==='return'){this.worn=null;this.bag.resize(pockets)}
+      }else{
+        const c=this.bag.cells[target.bag]
+        if(!c||c.id!==item||!Number.isInteger(count)||count<1||count>c.count)return false
+        // The valley persists whole supplies, not the contents of a vessel.
+        if(c.litres!=null){this.tell('Keep part-used fuel containers in your pack');return false}
+        c.count-=count
+        if(!c.count)this.bag.cells[target.bag]=null
+        this.bag.trim()
+      }
+    }
     const stake={}
     for(const [item,n] of Object.entries(offer)){
       let got=0
@@ -2593,8 +2812,12 @@ export class Expedition{
   }
   submit(action,id,order){
     if(this.team&&!this.team.host){
+      if(order.target&&(action==='take'||action==='return')){
+        order.boxId=id
+        this.pendingLoot.add(order)
+      }
       if(this.team.world?.(action,id,order))return true
-      this.repay(order.stake)
+      this.worldResult(action,id,order,null)
       return false
     }
     const result=this.worldAction(action,id,order,this)
@@ -2690,20 +2913,44 @@ export class Expedition{
     if(!w)return no()
     const p=w.projects,site=p[id]
     switch(action){
-      case 'open':case 'take':case 'pickup':{
+      case 'open':case 'take':case 'return':case 'pickup':{
         const box=this.crate(id)
         if(!near(box,5))return no()
         if(action==='pickup'){
           const item=w.pickUp(id)
           return item?done({items:[item]}):no('Already taken')
         }
+        if(box.item||box.sealed||box.hidden)return no()
         if(action==='open'){
           const r=w.open(box,hand)
           return r.ok?done({first:r.first,note:r.note?.id}):no(r.message)
         }
-        const index=box.items?.[data.index]?.id===data.item?data.index:box.items?.findIndex(i=>i.id===data.item)
-        const item=w.containers.takeItem(box,index,data.count)
-        return item?done({items:[item]}):no('Already taken')
+        if(!box.opened||!near(box,3.5))return no('Move closer')
+        const matches=c=>c&&c.id===data.item&&(!guns[c.id]||c.count===data.count)
+        const index=action==='return'?-1:matches(box.items[data.index])?data.index:box.items.findIndex(matches)
+        const found=box.items[index],give=data.give
+        if(action==='take'&&(!found||!Number.isInteger(data.count)||data.count<(guns[found.id]?0:1)))return no('Already taken')
+        if(action==='return'&&!give)return no()
+        if(give){
+          const {id,count}=give,gun=firearms.includes(id)
+          if(typeof id!=='string'||!Number.isInteger(count)||count<(gun?0:1)||
+            count>(gun?guns[id].cap:Object.hasOwn(goods,id)?goods[id].stack:Object.hasOwn(backpacks,id)?1:0))return no()
+          if(found&&(gun!==!!guns[found.id]||!!backpacks[id]!==!!backpacks[found.id]||
+            gun&&!!guns[id].pistol!==!!guns[found.id].pistol))return no()
+          // These are the limits of a saved valley row and the physical rack.
+          const stays=box.items.filter(c=>c!==found||!guns[c.id]&&c.count>data.count)
+          const stack=!gun&&stays.find(c=>c.id===id)
+          if(stack?stack.count+count>999:stays.length>=24)return no('Container full')
+          if(gun&&stays.filter(c=>guns[c.id]&&!!guns[c.id].pistol===!!guns[id].pistol).length>=(guns[id].pistol?1:2))return no('Rack full')
+        }
+        // Even a gun with an empty magazine is one whole pickup.
+        const item=found&&w.containers.takeItem(box,index,max(1,data.count))
+        if(found&&!item)return no('Already taken')
+        if(give&&!w.containers.returnItem(box,give)){
+          if(item)w.containers.returnItem(box,item)
+          return no('Cannot leave that here')
+        }
+        return done({items:item?[item]:[]})
       }
       case 'restore':{
         const job=id==='outpostRelays'?p.outpostRelays.relays[data.relay]:site
@@ -2750,14 +2997,45 @@ export class Expedition{
     return no()
   }
   // Back with whoever asked. Only their own pack and hands change here.
+  placeLoot(item,target){
+    const {id,count}=item
+    if(guns[id]){
+      const i=target.gun
+      if(this.slots[i]||this.slots.includes(id)){this.supplies?.drop(this,item);return}
+      this.slots[i]=id;this.ammo[id]=count
+      if(this.hard)this.learn(gunAmmo[id])
+      this.equip(id)
+    }else if(backpacks[id]){
+      this.worn=id
+      this.bag.resize(pockets+backpacks[id].cells)
+    }else{
+      const i=target.bag,c=this.bag.cells[i]
+      if(i==null||i>=this.bag.size||c&&(c.id!==id||c.count+count>goods[id].stack||c.litres!=null)){
+        const left=this.bag.add(id,count)
+        if(left)this.supplies?.drop(this,{id,count:left})
+        if(left===count)return
+      }else if(c)c.count+=count
+      else this.bag.cells[i]={id,count}
+      this.learn(id)
+    }
+    this.emit('pickup')
+  }
   worldResult(action,id,data,result){
+    const loot=(action==='take'||action==='return')&&data?.target
+    if(loot)this.pendingLoot.delete(data)
     if(!result?.ok){
+      if(loot&&data.give)this.placeLoot(data.give,loot)
       this.repay(data?.stake)
       if(result?.message)this.tell(result.message,2.2)
       return
     }
     this.repay(result.back)
-    for(const item of result.items??[])this.pocket(item)
+    if(loot&&this.openContainer?.id===id)this.containerView.sync(loot)
+    for(const item of result.items??[]){
+      if(loot)this.placeLoot(item,loot)
+      else this.pocket(item)
+    }
+    if(action==='return')this.emit('arrange')
     if(result.litres)this.storeFuel(result.litres)
     for(const [name,hit] of result.events??[])if(name!=='rummage')this.emit(name,hit)
     if(result.sound)this.emit(result.sound,this)
@@ -2768,8 +3046,9 @@ export class Expedition{
     }else if(action==='liftSnare')this.collectSnare(result.caught)
     else if(action==='open'){
       const box=this.crate(id)
-      if(box)this.tell(box.name+'   ·   '+(box.items.length?box.items.map(i=>this.itemText(i)).join(', '):'Empty'),3)
       if(result.note)this.openNote(result.note)
+      if(data.inspect&&this.openPack&&box?.opened&&box.items.length&&!this.notePage.open&&!this.packOpen&&this.inspectBox(box))return
+      if(box)this.tell(box.name+'   ·   '+(box.items.length?box.items.map(i=>this.itemText(i)).join(', '):'Empty'),3)
     }else if(action==='stove'&&result.fresh)this.emit('fireIgnite',this)
     else if(action==='sail'){
       this.embark('skiff',result.points,min(14,result.seconds),result.seconds)

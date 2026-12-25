@@ -11,6 +11,14 @@ import {kbd,key} from './bindings.js'
 export const cell=.056
 const gap=.005,pitch=cell+gap,edge=.018,inner=pitch*columns-gap,wide=inner+edge*2,seam=.012
 const shelf=4
+const interiors={
+  crate:'woodCrate',buriedCache:'woodCrate',shelf:'woodCrate',shippingContainer:'woodCrate',
+  toolbox:'metalBox',baitLocker:'metalBox',supplyDrum:'metalBox',
+  drawer:'woodDrawer',cabinet:'woodDrawer',medCabinet:'medTray',fridge:'fridgeShelf',
+  locker:'tacLocker',armoryCage:'tacLocker',supplyPod:'tacLocker',wreckTrunk:'trunkMat',glovebox:'trunkMat'
+}
+export const leafKindFor=st=>st?.container?interiors[st.container.type]??'woodCrate':'box'
+const trayKinds=new Set(Object.values(interiors))
 // Outer height of each open pack. Bigger packs have more rows, not wider ones.
 export const packHeight={daypack:.29,assault:.35,ruck:.418}
 const plans=new Map()
@@ -37,9 +45,14 @@ export function leafPlan(kind,extra=0){
     add('gun',2,edge,.168,.062);add('gun',3,edge+.173,inner-.173,.062)
     y+=.071
     grid('bag',0,pockets/columns)
-  }else if(kind==='box'){
-    add('title',0,edge,.215,.026);add('sort','stash',edge+.232,.068,.024)
-    y+=.034
+  }else if(kind==='box'||trayKinds.has(kind)){
+    if(kind==='box'){
+      add('title',0,edge,.215,.026);add('sort','stash',edge+.232,.068,.024)
+      y+=.034
+    }else{
+      add('title',0,edge,.211,.032);add('takeAll','stash',edge+.219,.081,.029)
+      y+=.044
+    }
     add('rack',0,edge,.11,.054);add('rack',1,edge+.115,.11,.054);add('rack',2,edge+.23,inner-.23,.054)
     y+=.063
     grid('stash',0,extra||shelf)
@@ -55,7 +68,7 @@ export function leafPlan(kind,extra=0){
   }
   h||=y+edge
   for(const p of places)p.y=h/2-p.y
-  const plan={kind,w:wide,h,places}
+  const plan={kind,w:wide,h,places,interior:trayKinds.has(kind)}
   plans.set(name,plan)
   return plan
 }
@@ -64,7 +77,7 @@ export function arrangeLeaves(s,scroll=0){
   const list=[leafPlan('rig')],leaves=[]
   if(s.worn)list.push(leafPlan(s.worn))
   const st=s.locker()
-  if(st)list.push(leafPlan('box',Math.min(shelf,st.store.size/columns)))
+  if(st)list.push(leafPlan(leafKindFor(st),Math.min(shelf,st.store.size/columns)))
   const width=list.length*(wide+seam)-seam
   list.forEach((plan,k)=>leaves.push({plan,x:k*(wide+seam)+wide/2-width/2,y:0}))
   // Anything over the limit hangs below until it has been dealt with.
@@ -183,11 +196,14 @@ export function createGear(s,{close=()=>{},sound=()=>{}}={}){
   // Rebuild the layout when something moved. `version` counts the changes.
   function refresh(){
     const st=box()
+    if(st?.container&&pHomeId!==st.container.id)scroll=0
     scroll=st?Math.max(0,Math.min(scroll,st.store.cells.length/columns-shelf)):0
     if(!changed(st))return
     gear.version++
     if(gear.held&&at(gear.held.ref)?.id!==gear.held.id)gear.held=null
+    if(gear.held?.ref.area==='stash')gear.held.n=Math.min(gear.held.n,at(gear.held.ref).count)
     if(gear.offer&&at(gear.offer.ref)?.id!==gear.offer.id)gear.offer=null
+    if(gear.offer?.ref.area==='stash'&&at(gear.offer.ref).count!==gear.offer.count)gear.offer=null
     if(gear.offer&&gunAmmo[gear.offer.id])gear.offer.info=loadInfo(gear.offer.id,s)
     plan=arrangeLeaves(s,scroll)
     look()
@@ -217,7 +233,7 @@ export function createGear(s,{close=()=>{},sound=()=>{}}={}){
   }
   function lift(ref,n){
     const item=at(ref)
-    if(!item||item.id==='knife'||ref.area==='worn')return false
+    if(!item||item.id==='knife'||ref.area==='worn'&&!s.openContainer)return false
     gear.held={ref:{area:ref.area,i:ref.i},id:item.id,n:goods[item.id]?Math.min(n??item.count,item.count):1}
     sound('arrange')
     return true
@@ -227,7 +243,9 @@ export function createGear(s,{close=()=>{},sound=()=>{}}={}){
     if(same(from,ref)){gear.held=null;sound('arrange');return true}
     let ok=false
     if(isGun(from)&&isGun(ref))ok=s.rack({[from.area]:from.i},{[ref.area]:ref.i})
-    else if(goods[held.id]&&(ref.area==='bag'||ref.area==='stash'))ok=s.arrange(from.area,from.i,ref.area,ref.i,n)
+    else if(from.area==='worn')ok=ref.area==='stash'&&s.leavePack(ref.i)
+    else if(backpacks[held.id]&&(ref.area==='worn'||ref.area==='bag'))ok=s.transfer(from.area,from.i)
+    else if((goods[held.id]||backpacks[held.id])&&(ref.area==='bag'||ref.area==='stash'))ok=s.arrange(from.area,from.i,ref.area,ref.i,n)
     if(!ok){gear.fx('refuse');return false}
     held.n-=n
     if(held.n<=0||at(from)?.id!==held.id)gear.held=null
@@ -241,9 +259,13 @@ export function createGear(s,{close=()=>{},sound=()=>{}}={}){
     else s.tell(s.swimming?'Not while swimming':'Cannot drop that here')
   }
   function quick(ref){
-    if(!box()||ref.area==='worn')return
-    if(ref.area==='gun')s.rack({gun:ref.i},{rack:ref.i})
-    else if(ref.area==='rack')s.rack({rack:ref.i},{gun:ref.i})
+    const st=box(),item=at(ref)
+    if(!st||!item)return
+    if(ref.area==='worn')return st.container&&s.leavePack()
+    if(ref.area==='gun'){
+      const i=st.container&&ref.i<2&&st.slots[ref.i]&&!st.slots[1-ref.i]?1-ref.i:ref.i
+      s.rack({gun:ref.i},{rack:i})
+    }else if(ref.area==='rack')s.rack({rack:ref.i},{gun:st.container?s.slotFor(item.id):ref.i})
     else s.transfer(ref.area,ref.i)
   }
   function use(ref){
@@ -261,18 +283,23 @@ export function createGear(s,{close=()=>{},sound=()=>{}}={}){
   function offers(ref){
     const item=at(ref),list=[],add=(name,run)=>list.push([name,run]),st=box(),{area,i}=ref
     if(!item)return list
+    const leave=st?.container?'Leave in '+st.name:'Store'
     if(area==='gun'){
       if(item.id!==s.weapon||s.axe||s.bow)add('Equip',()=>s.equip(item.id))
       if(item.id==='knife')return list
       if(item.id===s.weapon&&item.count<guns[item.id].cap&&s.reserveFor(item.id))add('Reload',()=>{close();s.press('KeyR');s.keys.delete('KeyR')})
       if(item.count)add('Unload',()=>s.unload(i))
-      if(st)add(st.slots[i]?'Swap with storage':'Store',()=>quick(ref))
+      if(st)add(st.slots[i]&&(!st.container||i===2||st.slots[1-i])?'Swap with '+(st.container?st.name:'storage'):leave,()=>quick(ref))
       const bench=s.craftContext().nearWorkbench
       if(s.hard||bench)add(bench?'Strip for parts':'Strip for parts (Workbench)',()=>s.dismantleGun(i))
       add('Drop',()=>throwAway(ref))
-    }else if(area==='rack')add(s.slots[i]?'Swap with carried':'Take',()=>quick(ref))
-    else if(area==='worn')add('Take off and drop',()=>throwAway(ref))
-    else{
+    }else if(area==='rack'){
+      const gun=st.container?s.slotFor(item.id):i
+      add(s.slots[gun]?'Swap with carried':st.container?'Equip':'Take',()=>quick(ref))
+    }else if(area==='worn'){
+      if(st?.container)add(leave,()=>s.leavePack())
+      add('Take off and drop',()=>throwAway(ref))
+    }else{
       const {id}=item,good=goods[id]
       if(area==='bag'){
         if(isCaliberAmmo(id)&&(s.hard||s.bag.count(id)>=2))
@@ -284,7 +311,13 @@ export function createGear(s,{close=()=>{},sound=()=>{}}={}){
         else if(id==='canteen')add('Drink',()=>use(ref))
         else if(good?.verb)add(good.verb,()=>use(ref))
         else if(isAxe(id)&&s.axe!==id)add('Equip axe',()=>{if(s.readyAxe(id))close()})
-      }else if(st)add('Take',()=>s.transfer(area,i))
+      }else if(st){
+        add(backpacks[id]&&s.worn?'Swap with carried':'Take',()=>s.transfer(area,i))
+        if(st.container&&item.count>1){
+          add('Take half',()=>s.transfer(area,i,Math.floor(item.count/2)))
+          add('Take one',()=>s.transfer(area,i,1))
+        }
+      }
       if(id==='stick'||id==='rock')add('View axe recipe',()=>viewRecipe('axe'))
       else if(id==='log')add('View plank recipe',()=>viewRecipe('wood'))
       else{
@@ -292,9 +325,9 @@ export function createGear(s,{close=()=>{},sound=()=>{}}={}){
         if(id==='bone')for(const r of recipes)add('View '+r.name.toLowerCase(),()=>viewRecipe(r.id))
         else if(recipes.length)add('View recipe',()=>viewRecipe(recipes[0].id))
       }
-      if(item.id==='log'&&s.harvest&&s.logs<2)add('Lift to shoulder',()=>s.harvest.shoulder(area,i))
-      if(st&&area==='bag')add('Store',()=>s.transfer(area,i))
-      if(item.count>1)add('Split in half',()=>lift(ref,Math.floor(item.count/2)))
+      if(item.id==='log'&&s.harvest&&s.logs<2&&!(st?.container&&area==='stash'))add('Lift to shoulder',()=>s.harvest.shoulder(area,i))
+      if(st&&area==='bag')add(leave,()=>s.transfer(area,i))
+      if(item.count>1&&!(st?.container&&area==='stash'))add('Split in half',()=>lift(ref,Math.floor(item.count/2)))
       if(area==='bag'){
         if(item.count>1&&item.id!=='ammo')add('Drop one',()=>throwAway(ref,1))
         add(item.count>1?'Drop all '+item.count:'Drop',()=>throwAway(ref))
@@ -307,13 +340,13 @@ export function createGear(s,{close=()=>{},sound=()=>{}}={}){
     if(!item||!list.length)return
     const h=card.title+list.length*card.row+card.pad
     // Beside the item, and never past the edge of the gear.
-    const x=Math.min(point.cu+.012,plan.width/2+.03-card.w)
+    const x=Math.min(point.cu+.012,plan.width/2+(s.openContainer?-.005:.03)-card.w)
     // The card lies closer to the eye than the pockets. Inset its lower
     // edge so the last action stays above the help strip as it unfolds.
     const y=Math.min(plan.height/2,Math.max(point.cv+.012,-plan.height/2+h+.044))
     const info=gunAmmo[item.id]?loadInfo(item.id,s):isCaliberAmmo(item.id)?'Fits '+nameOf(gunForAmmo(item.id)):
       item.id==='binoculars'?'7×50 optics · ['+key('toss')+'] Thermal':''
-    gear.offer={ref:{area:place.area,i:place.i},id:item.id,title:nameOf(item.id),info,list,x,y,h,line:null}
+    gear.offer={ref:{area:place.area,i:place.i},id:item.id,count:item.count,title:nameOf(item.id),info,list,x,y,h,line:null}
     sound('card')
   }
   return Object.defineProperties(gear,Object.getOwnPropertyDescriptors({
@@ -348,7 +381,10 @@ export function createGear(s,{close=()=>{},sound=()=>{}}={}){
           else if(!onGear(point.u,point.v)){const {ref,n}=gear.held;gear.held=null;throwAway(ref,n)}
         }else if(place?.area==='log'&&s.notePage?.collection?.length){close();s.openNote()}
         else if(place?.area==='sort'){s.tidy(place.i);gear.fx('sort')}
-        else if(place&&shift)quick(place)
+        else if(place?.area==='takeAll'){
+          const container=box()?.container
+          if(container?.items.length)s.takeAll(container)
+        }else if(place&&shift)quick(place)
         else if(place&&lift(place))press={u:point.u,v:point.v,moved:false}
       }
       refresh()
@@ -370,11 +406,15 @@ export function createGear(s,{close=()=>{},sound=()=>{}}={}){
     // Line at the bottom of the screen, in the same place as other prompts.
     caption(){
       const dot=' &nbsp; · &nbsp; '
+      if(s.openContainer&&s.time<s.messageEnd)return ''
       if(gear.offer)return chip('Click')+'Choose'+dot+kbd('pack')+'Close'
-      if(gear.held)return chip('Click')+'Put down'+(goods[gear.held.id]&&gear.held.n>1?dot+chip('Right click')+'Put down one':'')+dot+'Outside the pack to drop'
+      if(gear.held)return chip('Click')+'Put down'+(goods[gear.held.id]&&gear.held.n>1?dot+chip('Right click')+'Put down one':'')+
+        (s.openContainer?dot+kbd('pack')+'Close':dot+'Outside the pack to drop')
       const h=gear.hover,item=at(h)
       if(h?.area==='sort')return chip('Click')+'Sort'
+      if(h?.area==='takeAll')return chip('Click')+'Take all that fits'+dot+kbd('pack')+'Close'
       if(h?.area==='log'&&s.notePage?.collection?.length)return chip('Click')+'Read field notes'+dot+s.notePage.collection.length+' collected'
+      if(!item&&s.openContainer)return chip('Click')+'Move'+dot+chip('Shift + click')+'Take / Leave'+dot+chip('Esc / '+key('pack'))+'Close'
       if(!item)return kbd('pack')+'Close'+(box()?dot+chip('Shift + click')+'To and from storage':(s.storage?.()??s.home())?.stash?dot+'A teammate is using the storage':
         s.home()&&!s.base?dot+kbd('base')+'Claim for storage':'')
       const info=description(item,s,h.area==='bag')??(isAxe(item.id)?(s.axe===item.id?'Equipped':''):
@@ -395,6 +435,7 @@ export function createGear(s,{close=()=>{},sound=()=>{}}={}){
       }).join('. ')
       const pack=s.worn?backpacks[s.worn].name:'Pockets'
       const contents=s.bag.cells.filter(c=>c&&(!s.hard||!isCaliberAmmo(c.id))).map(say)
+      if(s.openContainer)contents.push(s.openContainer.name+' at '+s.openContainer.place+': '+(s.openContainer.items.map(say).join(', ')||'empty'))
       if(!s.hard)return rig+'. Shared ammo: '+s.reserve+'. '+pack+': '+(contents.join(', ')||'empty')+'.'
       const reserves=caliberAmmoIds.map(id=>nameOf(id)+' '+s.bag.count(id))
       return rig+'. '+pack+'. Ammunition: '+reserves.join(', ')+'.'+(contents.length?' Other items: '+contents.join(', ')+'.':'')
