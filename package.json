@@ -1,0 +1,41 @@
+{
+  "name": "blackpine",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "start": "vite",
+    "build": "vite build && node scripts/blackpine-standalone.mjs",
+    "preview": "vite preview",
+    "test": "node --test",
+    "verify": "node scripts/blackpine-verify.mjs",
+    "benchmark": "node scripts/blackpine-verify.mjs",
+    "coop": "node scripts/coop-check.mjs",
+    "wildlife": "node scripts/wildlife-scenes.mjs",
+    "building": "node scripts/building-scenes.mjs",
+    "scenes": "node scripts/valley-scenes.mjs",
+    "ridge": "node scripts/ridge-scenes.mjs",
+    "snow": "node scripts/snow-audio.mjs",
+    "foley": "node scripts/footsteps-audio.mjs",
+    "audio": "node scripts/blackpine-audio.mjs && node scripts/blackpine-reloads.mjs && node scripts/survival-audio.mjs && node scripts/infected-audio.mjs && node scripts/brush-audio.mjs && node scripts/runover-audio.mjs && npm run foley",
+    "weather": "node scripts/weather-scenes.mjs",
+    "field": "node scripts/field-preview.mjs",
+    "roads": "node scripts/road-scenes.mjs",
+    "survival": "node scripts/survival-scenes.mjs",
+    "reel": "node scripts/survival-preview.mjs",
+    "dive": "node scripts/blackpine-dive.mjs",
+    "drive": "node scripts/jeep-preview.mjs",
+    "arms": "node src/wild/arms-render.mjs"
+  },
+  "dependencies": {
+    "@fontsource/barlow": "^5.3.1",
+    "@fontsource/barlow-condensed": "^5.3.1",
+    "peerjs": "^1.5.5",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "playwright": "^1.66.1",
+    "vite": "^8.4.4"
+  }
+}

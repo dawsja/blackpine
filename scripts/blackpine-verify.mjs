@@ -1,0 +1,177 @@
+import {chromium} from 'playwright'
+import {pathToFileURL} from 'node:url'
+import {writeFileSync} from 'node:fs'
+import assert from 'node:assert/strict'
+import * as laptop from './menu.mjs'
+const unlocked=process.env.UNLOCKED==='1'
+const browser=await chromium.launch({channel:'chrome',headless:true,args:['--enable-gpu',...(unlocked?['--disable-frame-rate-limit','--disable-gpu-vsync']:[])]})
+const address=process.argv[2]||pathToFileURL('Blackpine.html').href
+const quality=process.env.QUALITY||'high'
+const out=process.env.QA_DIR||'qa'
+const page=await browser.newPage({viewport:{width:1920,height:1080}})
+const errors=[],press=k=>page.keyboard.press(k),wait=t=>page.waitForTimeout(t)
+page.on('console',m=>{if(m.type()==='error'){errors.push(m.text().slice(0,550));console.log(errors.at(-1))}})
+page.on('pageerror',e=>{errors.push(String(e));console.log(String(e))})
+const capture=async n=>page.screenshot({path:out+'/blackpine-'+n+'.jpg',quality:92})
+page.setDefaultTimeout(32000)
+await page.addInitScript(({quality,scale})=>{
+ localStorage.setItem('riftline.blackpine.v1',JSON.stringify({fps:false,quality,limit:240,scale}))
+ window.addEventListener('mousemove',e=>{if(document.pointerLockElement&&e.isTrusted)e.stopImmediatePropagation()},true)
+ const proto=WebGL2RenderingContext.prototype,clear=proto.clear
+ window.log={}
+ let frame=-1,counted=-1
+ const raf=window.requestAnimationFrame.bind(window)
+ window.requestAnimationFrame=fn=>raf(stamp=>{frame=stamp;fn(stamp)})
+ proto.clear=function(mask){
+   if(this.canvas.id==='game'&&frame!==counted&&document.pointerLockElement&&(mask&this.COLOR_BUFFER_BIT)){
+      counted=frame
+      const key=this.canvas.dataset.phase||'load'
+      ;(window.log[key]??=[]).push(performance.now())
+   }
+   return clear.call(this,mask)
+ }
+},{quality,scale:Number(process.env.SCALE)||100})
+const phase=key=>laptop.phase(page,key)
+const gun=()=>page.locator('#gun').textContent()
+try{
+ const start=Date.now()
+ await page.goto(address)
+ await laptop.menu(page)
+ console.log('Ready',Date.now()-start)
+ await laptop.spot(page,'solo');await wait(300)
+ await capture('start')
+ await laptop.play(page)
+ await page.waitForSelector('#compass:visible')
+ await phase('cabin')
+ assert.ok(await page.evaluate(()=>!!document.fullscreenElement))
+ assert.equal(await page.locator('#bearing').textContent(),'000°')
+ assert.ok(await page.locator('#compass').isVisible())
+ assert.ok(await page.locator('#vitals').isHidden())
+ await capture('cabin')
+ await press('m');await wait(1190)
+ assert.ok(await page.locator('#instruments').isHidden())
+ await capture('field-map')
+ await press('m');await wait(750);await press('Space')
+ await phase('fall')
+ await page.evaluate(()=>document.dispatchEvent(new MouseEvent('mousemove',{movementY:305})))
+ await wait(1900)
+ await page.waitForSelector('#deploy:visible')
+ assert.ok(await page.locator('#instruments').isHidden())
+ await capture('warning')
+ await press('Space');await phase('chute')
+ assert.ok(await page.locator('#deploy').isHidden())
+ await page.evaluate(()=>document.dispatchEvent(new MouseEvent('mousemove',{movementY:-167})))
+ await wait(1100)
+ for(const k of ['a','d','s']){
+   await page.keyboard.down(k);await wait(440);await page.keyboard.up(k)
+ }
+ console.log('Deployment and steering OK')
+ await phase('ground');await wait(650)
+ await page.waitForSelector('#vitals:visible')
+ assert.equal(await page.locator('#vitals [role="meter"]').count(),3)
+ await capture('instruments')
+ await page.evaluate(()=>document.dispatchEvent(new MouseEvent('mousemove',{movementY:-264})))
+ await page.keyboard.down('w');await wait(3750);await page.keyboard.up('w')
+ await press('i');await wait(160)
+ assert.match(await gun(),/M9 Field Knife/)
+ for(const key of ['1','2','3','4','r'])await press(key)
+ await page.mouse.wheel(0,120);await wait(260)
+ assert.match(await gun(),/M9 Field Knife/)
+ await page.mouse.click(960,540);await wait(665)
+ await page.mouse.click(960,540,{button:'right'});await wait(850)
+ await page.keyboard.down('Tab')
+ await page.waitForSelector('#pack:visible')
+ // The meters stay up while looking through the gear, since they guide what to eat.
+ assert.ok(await page.locator('#vitals').isVisible());await wait(900)
+ assert.match(await page.locator('#pack').textContent(),/Field Knife/)
+ assert.match(await page.locator('#pack').textContent(),/Ammunition: \.45 ACP 0,.*7\.62×39mm 0,/)
+ assert.match(await page.locator('#pack').textContent(),/Secondary/)
+ await capture('pack')
+ await page.keyboard.up('Tab')
+ await page.waitForSelector('#pack',{state:'hidden'})
+ // Check the shipping controls and live text through the same pointer lock.
+ await press('k');await wait(900)
+ assert.match(await page.locator('#pack').textContent(),/Crafting\. Stone axe\./)
+ await page.mouse.down();await page.mouse.up()
+ await page.waitForFunction(()=>document.querySelector('#pack').textContent.includes('Missing materials'))
+ await page.mouse.down({button:'right'});await page.mouse.up({button:'right'})
+ await page.waitForFunction(()=>document.querySelector('#pack').textContent.startsWith('Crafting. Stone axe.'))
+ await press('ArrowRight');await press('Enter')
+ await page.waitForFunction(()=>document.querySelector('#pack').textContent.startsWith('Timber planks.'))
+ await press('k');await wait(650)
+ await page.waitForSelector('#pack',{state:'hidden'})
+ console.log('PASS · crafting grid, axe and plank selection, missing materials and return to recipes')
+ // Exercise the folded plans in the shipping build without dev globals.
+ // Under pointer lock the cursor starts on the selected foundation.
+ await wait(220);await press('v');await wait(900)
+ assert.ok(await page.locator('#hud').isHidden())
+ await press('y')
+ await page.evaluate(()=>document.dispatchEvent(new MouseEvent('mousemove',{movementY:215})))
+ await wait(220);await capture('plans')
+ await page.mouse.down();await page.mouse.up()
+ await page.waitForSelector('#construction:visible')
+ assert.match(await page.locator('#construction strong').textContent(),/Floor hatch/)
+ assert.match(await page.locator('#construction .grade').textContent(),/Framed timber/)
+ await page.mouse.down({button:'right'});await page.mouse.up({button:'right'})
+ await page.waitForSelector('#construction',{state:'hidden'})
+ await press('m');await wait(890)
+ assert.ok(await page.locator('#instruments').isHidden())
+ await capture('map-after-plans')
+ await press('m');await wait(680)
+ console.log('PASS · unfolded plans, mouse selection, tier, placement preview, cancel and field map')
+ await press('h');assert.ok(await page.locator('#hud').isHidden())
+ await page.waitForSelector('#vitals:visible')
+ const result=await page.evaluate(()=>{
+   const gl=document.querySelector('#game').getContext('webgl2')
+   const ext=gl.getExtension('WEBGL_debug_renderer_info')
+   const data={gpu:gl.getParameter(ext?ext.UNMASKED_RENDERER_WEBGL:gl.RENDERER),width:gl.drawingBufferWidth,height:gl.drawingBufferHeight}
+   for(const key of ['cabin','fall','chute','ground']){
+     const log=window.log[key],spans=log.slice(1).map((v,i)=>v-log[i]).sort((a,b)=>a-b)
+     const ms=log.at(-1)-log[0]
+     data[key]={ms:Math.round(ms),frames:log.length,fps:+(1000*(log.length-1)/ms).toFixed(1),p95ms:+spans[Math.floor(.95*spans.length)].toFixed(1)}
+   }
+   return data
+ })
+ console.log(result)
+ await laptop.pause(page);await wait(240)
+ assert.ok(await page.locator('#instruments').isHidden())
+ await capture('pause')
+ await laptop.press(page,'settings');await wait(300)
+ await laptop.choose(page,'opt:quality','fast')
+ await laptop.press(page,'opt:instruments')
+ await laptop.press(page,'back');await laptop.play(page,'resume');await wait(900)
+ assert.ok(await page.locator('#instruments').isHidden())
+ await laptop.pause(page)
+ await laptop.press(page,'settings');await wait(300)
+ await laptop.press(page,'opt:instruments')
+ await laptop.press(page,'back');await laptop.press(page,'restart')
+ await laptop.play(page,'confirm');await phase('cabin')
+ await press('h')
+ await page.keyboard.down('Shift')
+ await press('Space');await phase('fall')
+ await page.waitForSelector('#deploy:visible')
+ await page.keyboard.up('Shift')
+ await phase('failed');await laptop.spot(page,'again');await capture('outcome')
+ assert.ok(await page.locator('#deploy').isHidden())
+ await laptop.play(page,'again');await phase('cabin')
+ await press('Space');await phase('fall')
+ await wait(1280);await press('Space');await phase('chute')
+ assert.ok(await page.evaluate(()=>parseFloat(document.querySelector('#alt').textContent)>150))
+ await wait(1550)
+ await press('Space');await phase('fall')
+ await page.keyboard.down('Shift')
+ await page.waitForSelector('#deploy:visible')
+ await wait(370);await press('Space');await phase('chute')
+ await page.keyboard.up('Shift')
+ await phase('ground')
+ await laptop.pause(page)
+ assert.ok(await page.evaluate(()=>!!localStorage.getItem('blackpine.survivor.1')))
+ await page.reload()
+ await laptop.menu(page)
+ await laptop.spot(page,'continue');await capture('continue')
+ await laptop.play(page,'continue');await phase('ground')
+ console.log('PASS · saved survival run restored across page reload')
+ assert.deepEqual(errors,[])
+ writeFileSync(out+'/blackpine-'+quality+(unlocked?'-unlocked':'')+'.json',JSON.stringify({quality,unlocked,...result},null,2))
+ console.log('PASS · flight, dive, missed jump, warning, release and manual redeployment, movement, map, pack, knife-only spawn, fullscreen, pointer lock, pause and restart')
+}finally{await browser.close()}

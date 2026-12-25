@@ -1,0 +1,22 @@
+{
+  "road": 81600,
+  "offRoad": 93600,
+  "slide": 15936,
+  "scrub": 20136,
+  "lock": 93912,
+  "lockB": 32544,
+  "chirp": 16248,
+  "press": 4776,
+  "rest": 11280,
+  "restB": 8064,
+  "gravel": 12768,
+  "gravelB": 17064,
+  "body": 11640,
+  "starter": 37032,
+  "idle": 67680,
+  "drive": 37680,
+  "load": 44880,
+  "grind": 45120,
+  "shift": 9672,
+  "slam": 17040
+}
